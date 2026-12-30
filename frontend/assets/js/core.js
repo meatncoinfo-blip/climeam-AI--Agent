@@ -128,7 +128,7 @@
   // ---------- Dates and money ----------
   function zone() { return A.me.workspaceZone || (A.me.preferences && A.me.preferences.timezone) || undefined; }
   function when(v) { return v ? I.date(v, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone() }) : '-'; }
-  function day(v) { return v ? I.date(String(v).length === 10 ? v + 'T12:00:00Z' : v, { day: 'numeric', month: 'short', year: 'numeric', timeZone: String(v).length === 10 ? 'UTC' : zone() }) : '-'; }
+  function day(v) { if (!v) return '-'; var d = new Date(String(v).length === 10 ? v + 'T12:00:00Z' : v); return isNaN(d) ? String(v) : I.date(d, { day: 'numeric', month: 'short', year: 'numeric', timeZone: String(v).length === 10 ? 'UTC' : zone() }); }
   function ago(v) { if (!v) return '-'; var m = Math.round((Date.now() - new Date(v)) / 6e4); return m < 1 ? 'Now' : m < 60 ? I.t('{0} min', m) : m < 1440 ? I.t('{0} h', Math.round(m / 60)) : day(v); }
   function usd(n) { return I.money(Math.round(n * 100) / 100, 'USD'); }
   function money(n, cur) { return win.Climeam.invoice.money(n, cur); }

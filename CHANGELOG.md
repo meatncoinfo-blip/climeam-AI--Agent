@@ -1,3 +1,6 @@
+## 0.6.5
+- Fix Reports Something went wrong: backend returns ISO day YYYY-MM-DD (was Thu Dec 17, invalid date in frontend formatter). Frontend day formatter guards invalid dates.
+
 ## 0.6.4
 - Fix Channels widget response shape and Reports numeric data.
 

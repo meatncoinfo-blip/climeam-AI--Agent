@@ -282,7 +282,7 @@ Deno.serve(async (req) => {
       if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
       let db = "not_connected", tables = null, dbError = null;
       if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
-      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.4-pilot-edge-channels-reports", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.5-pilot-edge-reports-date-fix", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
       if(db==="connected") healthCache={at:Date.now(),data:out};
       return json(req,out,db==="connected"?200:503);
     }
@@ -953,7 +953,7 @@ Deno.serve(async (req) => {
       return json(req, { invoices });
     }
 
-    // ---- All remaining client routes (0.6.4-pilot-edge-channels-reports): no pilot 501 for frontend calls ----
+    // ---- All remaining client routes (0.6.5-pilot-edge-reports-date-fix): no pilot 501 for frontend calls ----
     const UUID = /^[0-9a-f-]{36}$/i;
     const wsScope = () => ({ companyAdmin: ctx.user?.isCompanyAdmin, workspaceId: ctx.workspaceId, userId: ctx.user?.id });
     const needWs = (write=false) => { requireWorkspace(ctx, write); return ctx.workspaceId; };
@@ -1358,11 +1358,11 @@ Deno.serve(async (req) => {
     }
     if (path === "/api/reports" && method === "GET") { const wid=needWs();
       const out=await tx(wsScope(),async t=>{
-        const days=await t`select d::date as day,(select count(*)::int from messages m where m.workspace_id=${wid} and m.sender_type='customer' and m.created_at::date=d::date) as received,(select count(*)::int from messages m where m.workspace_id=${wid} and m.sender_type='ai' and m.created_at::date=d::date) as ai from generate_series(current_date-13,current_date,'1 day') d order by d`;
+        const days=await t`select to_char(d,'YYYY-MM-DD') as day,(select count(*)::int from messages m where m.workspace_id=${wid} and m.sender_type='customer' and m.created_at::date=d::date) as received,(select count(*)::int from messages m where m.workspace_id=${wid} and m.sender_type='ai' and m.created_at::date=d::date) as ai from generate_series(current_date-13,current_date,'1 day') d order by d`;
         const channels=await t`select initcap(channel) as channel,count(*)::int as chats,coalesce(sum(ai_replies_count),0)::int as "aiReplies" from conversations where workspace_id=${wid} group by channel`;
         const stages=await t`select stage,count(*)::int as n from contacts where workspace_id=${wid} group by stage`;
         const [tot]=await t`select (select count(*)::int from contacts where workspace_id=${wid}) as leads,(select count(*)::int from bookings where workspace_id=${wid}) as bookings,(select count(*)::int from orders where workspace_id=${wid} and status<>'cancelled') as orders,coalesce((select sum(total) from orders where workspace_id=${wid} and status<>'cancelled'),0)::float8 as "orderValue",(select count(*)::int from conversations where workspace_id=${wid} and human_reason is not null) as "toPeople",(select count(*)::int from (select contact_id from orders where workspace_id=${wid} and contact_id is not null group by contact_id having count(*)>1) x) as "repeatCustomers"`;
-        return {rule:"1 conversation = same customer, same channel, 24 hours, up to 10 AI replies.",days:days.map(d=>({day:String(d.day).slice(0,10),received:Number(d.received||0),ai:Number(d.ai||0)})),channels:channels.map(c=>({channel:c.channel||"Website",chats:Number(c.chats||0),aiReplies:Number(c.aiReplies||0)})),stages:stages.map(x=>({stage:x.stage,n:Number(x.n||0)})),totals:{leads:Number(tot.leads||0),bookings:Number(tot.bookings||0),orders:Number(tot.orders||0),orderValue:Number(tot.orderValue||0),toPeople:Number(tot.toPeople||0),repeatCustomers:Number(tot.repeatCustomers||0)}};});
+        return {rule:"1 conversation = same customer, same channel, 24 hours, up to 10 AI replies.",days:days.map(d=>({day:(d.day instanceof Date?d.day.toISOString().slice(0,10):String(d.day).slice(0,10)),received:Number(d.received||0),ai:Number(d.ai||0)})),channels:channels.map(c=>({channel:c.channel||"Website",chats:Number(c.chats||0),aiReplies:Number(c.aiReplies||0)})),stages:stages.map(x=>({stage:x.stage,n:Number(x.n||0)})),totals:{leads:Number(tot.leads||0),bookings:Number(tot.bookings||0),orders:Number(tot.orders||0),orderValue:Number(tot.orderValue||0),toPeople:Number(tot.toPeople||0),repeatCustomers:Number(tot.repeatCustomers||0)}};});
       return json(req,out);
     }
     // ERP
