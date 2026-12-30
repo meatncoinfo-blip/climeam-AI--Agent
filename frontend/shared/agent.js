@@ -1,6 +1,6 @@
 // The built-in rules agent. It needs no AI provider. It answers only from the business's own information,
 // books, takes orders, saves leads and calls a person when it is not sure.
-// It powers the sample chats on the website, and real website chat until an AI provider is connected.
+// It powers website chat until an AI provider is connected.
 (function (root, make) { if (typeof module === 'object' && module.exports) module.exports = make(require('./slots')); else (root.Climeam = root.Climeam || {}).agent = make(root.Climeam.slots); })(typeof self !== 'undefined' ? self : this, function (S) {
   const STOP = new Set('a an and are at be by can could do does for from have how i in is it me my of on or our please the there this to want we what when where which will with would you your hi hello much many get need like'.split(' '));
   const words = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w && !STOP.has(w)).map((w) => w.length > 4 ? w.replace(/(ing|es|s)$/, '') : w);

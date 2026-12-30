@@ -4,15 +4,16 @@
 (function (root, make) { if (typeof module === 'object' && module.exports) module.exports = make(); else (root.Climeam = root.Climeam || {}).customize = make(); })(typeof self !== 'undefined' ? self : this, function () {
   // key, name on the page. A menu item with true can be renamed and moved, but not hidden.
   var SITE_MENU = [['home', 'Home', true], ['product', 'Product'], ['industries', 'Industries'], ['pricing', 'Pricing'], ['workspace', 'Workspace']];
-  var SITE_SECTIONS = [['steps', 'Five steps to go live'], ['industries', 'What each business gains'], ['path', 'One message, one clear path'], ['pilot', 'Meat & Co. pilot'], ['pricing', 'Three plans, one counting rule'], ['trust', 'Safe by design'], ['contact', 'Questions before starting?']];
+  var SITE_SECTIONS = [['steps', 'Five steps to go live'], ['industries', 'What each business gains'], ['path', 'One message, one clear path'], ['pricing', 'Three plans, one counting rule'], ['trust', 'Safe by design'], ['contact', 'Questions before starting?']];
   // Billing, Support and Settings always stay, so a client can always pay, ask and leave.
   var CLIENT_MENU = [['home', 'Home', true], ['inbox', 'Inbox', true], ['contacts', 'Contacts'], ['bookings', 'Bookings'], ['orders', 'Orders'], ['invoices', 'Invoices'], ['ai', 'AI setup'], ['channels', 'Channels'], ['erp', 'ERP and CRM link'], ['tools', 'Message tools'], ['billing', 'Billing and credits', true], ['reports', 'Reports'], ['team', 'Team'], ['planned', 'Planned services'], ['support', 'Support', true], ['settings', 'Settings', true]];
   var HOME = [['today', 'Today'], ['credits', 'Credits'], ['stats', 'Four numbers'], ['started', 'Getting started'], ['chats', 'Latest chats']];
   var LOOKS = [['soft', 'Soft colour'], ['grid', 'Clean grid'], ['beam', 'Bold blue']];
   var PALETTES = ['climeam', 'ocean', 'emerald', 'royal', 'sunset', 'slate', 'rose', 'minimal', 'forest', 'navy'];
   var SOCIAL = [['facebook', 'Facebook'], ['instagram', 'Instagram'], ['linkedin', 'LinkedIn'], ['youtube', 'YouTube'], ['tiktok', 'TikTok'], ['x', 'X']];
-  // These sentences tell people the truth about AI and sample numbers. Nobody can edit them away.
-  var LOCKED = ['AI assistant', 'AI assistant, sample business', 'AI assistant: ', 'AI agent', 'Pilot placeholder. These are demo numbers, not real results.', 'This is a placeholder for the first pilot. The numbers are demo numbers. Real numbers replace them when the pilot ends and Meat & Co. agrees.', 'Demo number', 'Sample agent with sample data. Nothing is sent or stored.', 'Demo workspace.', 'Sample numbers.', 'Demo purchase. No card is asked and nothing is charged.', 'Turn on two-step sign-in first'];
+  // These sentences tell people the truth about AI. Nobody can edit them away.
+  var LOCKED = ['AI assistant', 'AI assistant: ', 'AI agent', 'Turn on two-step sign-in first'];
+  var GONE = ['pilot']; // parts of earlier versions: an old saved list with them stays valid
   var EMPTY = { on: false, text: '', linkText: '', link: '', tone: 'info' };
   var DEFAULTS = {
     site: { texts: {}, menu: { hidden: [], order: [] }, sections: { hidden: [], order: [] }, notice: EMPTY, contact: { email: '', phone: '', whatsapp: '', address: '' }, social: {}, colours: { palette: 'climeam', primary: '' }, look: 'soft' },
@@ -33,6 +34,7 @@
   }
   function keys(v, list, where, locked) {
     if (!Array.isArray(v)) fail(where, 'This list is not valid.');
+    v = v.filter(function (k) { return GONE.indexOf(k) < 0; });
     v.forEach(function (k, i) { var x = list.filter(function (y) { return y[0] === k; })[0]; if (!x || v.indexOf(k) !== i) fail(where, 'This list has an unknown entry.'); if (locked && x[2]) fail(where, x[1] + ' must stay in the menu.'); }); return v.slice();
   }
   var CHECK = {

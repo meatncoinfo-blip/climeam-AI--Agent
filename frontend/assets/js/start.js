@@ -14,9 +14,8 @@
 
   var link = /^#link=([\w-]{20,200})$/.exec(win.location.hash);
   if (link) history.replaceState(null, '', win.location.pathname); // the one-time token leaves the address bar and the history
-  try { if (!win.ADMIN_PAGE && win.sessionStorage.getItem('climeam.mode') === 'demo') A.demo = true; } catch (e) { /* private window */ }
   if (/^#\/c\//.test(win.location.hash)) return A.render();
-  A.loadSite(); if(!win.ADMIN_PAGE && !link && !/^#\/(signin|signup|app|company)/.test(win.location.hash)) A.render(); Promise.all([A.refresh()]).catch(function(){ A.me={signedIn:false}; }).then(function () { if(!A.online && !win.ADMIN_PAGE) A.demo=true;
+  Promise.all([A.refresh(), A.loadSite()]).then(function () {
     if (link) return A.useLink(link[1]);
     if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|app)/ : /^#\/(company|account|signin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin');
     A.render();

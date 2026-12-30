@@ -109,7 +109,7 @@ async function loadCtx(req) {
   if (!token || token.length > 100) return {};
   const hash = await sha256hex(token);
   const hit = ctxCache.get(hash); if (hit && Date.now() - hit.at < 5000) return hit.ctx;
-  const rows = await sql`select s.id as session_id, s.workspace_id, s.visit_workspace_id, s.visit_until, s.mfa_verified_at, u.id as user_id, u.email, u.full_name, u.is_company_admin, u.mfa_enabled_at, coalesce((select jsonb_agg(jsonb_build_object('id',m.workspace_id,'role',m.role,'name',w.business_name,'plan',w.plan_key,'status',w.status,'subdomain',w.subdomain) order by w.business_name) from team_members m join workspaces w on w.id=m.workspace_id where m.user_id=u.id),'[]'::jsonb) as memberships, (select row_to_json(p) from (select language,palette,color_mode as "colorMode",timezone,notifications,dashboard from user_preferences where user_id=u.id) p) as preferences
+  const rows = await sql`select s.id as session_id, s.workspace_id, s.visit_workspace_id, s.visit_until, s.mfa_verified_at, u.id as user_id, u.email, u.full_name, u.is_company_admin, u.mfa_enabled_at, u.temporary_password_until, coalesce((select jsonb_agg(jsonb_build_object('id',m.workspace_id,'role',m.role,'name',w.business_name,'plan',w.plan_key,'status',w.status,'subdomain',w.subdomain) order by w.business_name) from team_members m join workspaces w on w.id=m.workspace_id where m.user_id=u.id),'[]'::jsonb) as memberships, (select row_to_json(p) from (select language,palette,color_mode as "colorMode",timezone,notifications,dashboard from user_preferences where user_id=u.id) p) as preferences
     from sessions s join users u on u.id=s.user_id
     where s.token_hash=decode(${hash},'hex') and s.expires_at>now() and not s.mfa_pending and u.disabled_at is null`;
   if (!rows[0]) return {};
@@ -117,7 +117,7 @@ async function loadCtx(req) {
   const memberships = r.memberships || [];
   const visit = r.visit_workspace_id && r.visit_until && new Date(r.visit_until) > new Date() ? { workspaceId: r.visit_workspace_id, until: r.visit_until } : null;
   const active = memberships.find((m) => m.id === r.workspace_id) || (visit ? { id: visit.workspaceId, role: 'admin' } : memberships[0]);
-  const ctx = { sessionId: r.session_id, user: { id: r.user_id, email: r.email, name: r.full_name, isCompanyAdmin: r.is_company_admin, mfaEnabled: Boolean(r.mfa_enabled_at), mfaVerified: Boolean(r.mfa_verified_at) }, memberships, visit, workspaceId: active?.id || null, role: active?.role || null, preferences: r.preferences || null }; ctxCache.set(hash, { at: Date.now(), ctx }); return ctx;
+  const ctx = { sessionId: r.session_id, user: { id: r.user_id, email: r.email, name: r.full_name, isCompanyAdmin: r.is_company_admin, mfaEnabled: Boolean(r.mfa_enabled_at), mfaVerified: Boolean(r.mfa_verified_at) }, memberships, visit, workspaceId: active?.id || null, role: active?.role || null, preferences: r.preferences || null, firstPassword: r.temporary_password_until && new Date(r.temporary_password_until)>new Date() ? { email: r.email } : null }; ctxCache.set(hash, { at: Date.now(), ctx }); return ctx;
 }
 function requireUser(ctx) { if (!ctx.user) err(401, "sign_in_required", "Please sign in."); }
 function requireAdmin(ctx) { requireUser(ctx); if (!ctx.user.isCompanyAdmin) err(403, "company_admin_only", "Only Climeam staff can open this."); }
@@ -282,7 +282,7 @@ Deno.serve(async (req) => {
       if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
       let db = "not_connected", tables = null, dbError = null;
       if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
-      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.5.7-pilot-edge-admin-client", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.0-pilot-edge", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
       if(db==="connected") healthCache={at:Date.now(),data:out};
       return json(req,out,db==="connected"?200:503);
     }
@@ -324,6 +324,31 @@ Deno.serve(async (req) => {
       return json(req, { ok: true, workspaceId, sessionToken: token }, 201, { "Set-Cookie": cookieHeader(token) });
     }
 
+
+    if (path === "/api/auth/trial" && method === "POST") {
+      if (body.website) return json(req,{ok:true,emailed:false});
+      const mail=emailOf(body.email), name=text(body.name,1,100,"name"), business=text(body.businessName,2,100,"businessName");
+      if(!body.acceptTerms) err(400,"terms_required","Please accept the terms and privacy policy.",{acceptTerms:"Please accept."});
+      const industry=["clinic","restaurant","salon","automobile","ecommerce","other"].includes(body.industry)?body.industry:null;
+      let zone="UTC"; try{new Intl.DateTimeFormat("en",{timeZone:body.timezone||"UTC"});zone=body.timezone||"UTC";}catch{}
+      const attemptId=await attempt("trial",mail,ip);
+      const tempPw="Tmp-"+crypto.randomUUID().slice(0,12)+"!9";
+      const hash=await hashPassword(tempPw); const workspaceId=crypto.randomUUID();
+      const subdomain=`${slug(business)}-${workspaceId.slice(0,6)}`;
+      try{ await tx({workspaceId},async(t)=>{
+        const [u]=await t`insert into users(email,password_hash,full_name,password_changed_at,temporary_password_until) values (${mail},${hash},${name},now(),now()+interval '14 days') returning id`;
+        await t`insert into workspaces(id,business_name,subdomain,status,plan_key,industry,timezone,auto_reply_enabled) values (${workspaceId},${business},${subdomain},'trial','starter',${industry},${zone},true)`;
+        await t`insert into team_members(workspace_id,user_id,role) values (${workspaceId},${u.id},'owner')`;
+        await t`insert into subscriptions(workspace_id,plan_key,status,provider,current_period_start,current_period_end) values (${workspaceId},'starter','trialing','manual',now(),now()+interval '14 days')`;
+        await t`insert into usage_ledger(workspace_id,period_start,period_end,conversation_limit) select ${workspaceId},now(),now()+interval '1 month',conversations_per_month from plans where key='starter'`;
+        await t`insert into user_preferences(user_id) values (${u.id})`;
+        await t`insert into agent_profiles(workspace_id,health_rules) values (${workspaceId},${industry==="clinic"})`;
+        await t`insert into billing_profiles(workspace_id,company_name,billing_email) values (${workspaceId},${business},${mail})`;
+        await succeeded(t,attemptId); await audit(t,{user:{id:u.id}},"trial_created",workspaceId);
+      }); }catch(e){ if(e.code==="23505") err(409,"account_exists","An account with this email may already exist. Try to sign in."); throw e; }
+      // Email service not connected: honest emailed:false, temp password not returned.
+      return json(req,{ok:true,emailed:false,workspaceId},201);
+    }
     if (path === "/api/auth/login" && method === "POST") {
       const mail = emailOf(body.email), pw = text(body.password, 1, 128, "password");
       const attemptId = await attempt("login", mail, ip);
@@ -367,8 +392,10 @@ Deno.serve(async (req) => {
 
     if (path === "/api/auth/me" && method === "GET") {
       if (!ctx.user) return json(req, { signedIn: false, mfaPending: false, signupOpen: ALLOW_SIGNUP });
-      return json(req, { signedIn: true, user: ctx.user, workspaces: ctx.memberships, workspaceId: ctx.workspaceId, role: ctx.role, visit: ctx.visit || null, adminNeedsMfa: false, preferences: ctx.preferences || null });
+      return json(req, { signedIn: true, firstPassword: ctx.firstPassword || null, user: ctx.user, workspaces: ctx.memberships, workspaceId: ctx.workspaceId, role: ctx.role, visit: ctx.visit || null, adminNeedsMfa: false, preferences: ctx.preferences || null });
     }
+
+    if (path === "/api/auth/first-password" && method === "POST") { requireUser(ctx); const pw=text(body.password||body.newPassword,1,128,"password"); checkPassword(pw,ctx.user.email); const hash=await hashPassword(pw); await system(t=>t`update users set password_hash=${hash},password_changed_at=now(),temporary_password_until=null where id=${ctx.user.id}`); return json(req,{ok:true}); }
     if (path === "/api/auth/logout" && method === "POST") {
       if (ctx.sessionId) await system((t) => t`delete from sessions where id=${ctx.sessionId}`);
       return json(req, { ok: true }, 200, { "Set-Cookie": cookieHeader("", 0) });

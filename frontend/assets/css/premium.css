@@ -14,7 +14,7 @@
 .site .lead{font-size:clamp(17px,1.5vw,20px);line-height:1.6}
 .site .eyebrow{font-size:15px}
 .site .wrap{width:min(1200px,100% - 40px)}
-.site .site-foot h2,.site .demo-title,.site .card-title{letter-spacing:0;line-height:1.3}
+.site .site-foot h2,.site .card-title{letter-spacing:0;line-height:1.3}
 .site .card-title{font-size:20px}.site .site-foot h2{font-size:15px}.site .policy h2{font-size:24px;letter-spacing:-.02em}
 .site .auth-wrap{padding-top:140px;background:radial-gradient(40% 420px at 80% 0,color-mix(in srgb,var(--blue) 26%,transparent),transparent 74%),linear-gradient(180deg,var(--wash),var(--color-surface) 700px)}.site .auth-card{padding:clamp(24px,3vw,36px);box-shadow:var(--e3)}.site .auth-card h1{font-size:30px;letter-spacing:-.025em}
 
@@ -45,23 +45,17 @@
 .site .hero-text .small{max-width:64ch}
 .site .hero-text .btn{min-height:54px;padding-inline:30px}
 .site .hero-text .row{gap:12px;justify-content:center}
-.site .hero-demo{gap:18px}
-.site .hero .demo-title{text-align:center;font-size:19px}
 
-/* The live chat, shown as the product */
+/* Choices and chat */
 .site .chip{border-color:var(--hair);box-shadow:var(--e1);transition:background-color .2s,color .2s,transform .25s var(--ease)}
 .site .chip:hover{transform:translateY(-1px)}
 .site .chip.on{box-shadow:0 10px 20px -8px color-mix(in srgb,var(--blue) 65%,transparent)}
-.site .demo-grid{padding:10px;gap:10px;border-radius:var(--r3);border:1px solid color-mix(in srgb,var(--color-surface) 70%,transparent);background:color-mix(in srgb,var(--color-surface) 45%,transparent);box-shadow:var(--e3);backdrop-filter:blur(14px)}
-.site .demo-grid .chat-window,.site .demo-grid .team-view{border-color:var(--hair);box-shadow:none;border-radius:20px}
+
 .site .chat-top{padding:16px 20px}
 .site .chat-log{padding:22px 20px;background:linear-gradient(180deg,var(--color-surface-2),var(--color-surface))}
 .site .bubble{padding:12px 16px;border-color:var(--hair);box-shadow:var(--e1);font-size:15.5px}
 .site .quick{padding:12px 16px 2px}.site .quick button{border-color:transparent}.site .quick button:hover{background:color-mix(in srgb,var(--blue) 18%,var(--color-surface))}
 .site .composer{padding:12px 16px 16px}.site .composer input{border-radius:var(--pill);padding-inline:20px;border-color:color-mix(in srgb,var(--ink) 48%,var(--color-surface))}
-.site .team-view{padding:22px;background:linear-gradient(170deg,var(--wash),var(--color-surface) 60%)}
-.site .team-view h3{font-size:18px}
-.site .saved li{border-radius:14px;padding:14px 16px}.site .saved .saved-empty{background:var(--color-surface);border:1px dashed color-mix(in srgb,var(--blue) 34%,transparent)}
 
 /* Sections */
 .site .band{padding:72px 0;position:relative}
@@ -97,14 +91,7 @@
 .site .path{padding:36px;border-radius:var(--r3);border:1px solid var(--hair);background:linear-gradient(110deg,var(--wash),var(--color-surface) 50%,color-mix(in srgb,var(--lime) 16%,var(--color-surface)));box-shadow:var(--e1)}
 .site .path b{font-size:17px;letter-spacing:-.012em;line-height:1.35;display:block;margin-bottom:6px}
 
-/* Pilot */
-.site .pilot{padding:clamp(24px,5vw,64px);border-radius:32px;color:var(--color-on-primary);background:radial-gradient(60% 90% at 100% 0,color-mix(in srgb,var(--color-surface) 24%,transparent),transparent 70%),linear-gradient(135deg,color-mix(in srgb,var(--blue) 86%,var(--color-strong)),var(--blue));box-shadow:var(--e3)}
-.site .pilot .lead{color:inherit}
-.site .pilot .pilot-numbers div{background:color-mix(in srgb,var(--color-strong) 16%,transparent);border-color:color-mix(in srgb,var(--color-on-primary) 26%,transparent);border-radius:20px;padding:22px}
-.site .pilot .pilot-numbers dt{color:inherit}
-.site .pilot-numbers dd{font-size:clamp(30px,3.4vw,44px);font-weight:600;letter-spacing:-.035em}
-.site .pilot .btn.quiet{border-color:transparent}
-.site .pilot :focus-visible{outline-color:var(--color-on-primary)}
+/
 
 /* Plans */
 .site .plans{gap:20px}
@@ -137,27 +124,37 @@
 /* Footer */
 .site .site-foot{padding-top:88px;background:radial-gradient(50% 80% at 90% 0,color-mix(in srgb,var(--blue) 34%,transparent),transparent 70%),var(--color-footer)}
 
-@media(max-width:699px){.site .site-head{border-radius:22px;margin-bottom:-78px}.site .site-head .wrap{padding-inline:18px 8px;min-height:60px}.site .hero{padding:112px 0 56px}.site .hero .wrap{gap:40px}.site .band{padding:52px 0}.site .band>.wrap{gap:28px}.site .page-top{padding-top:120px}.site .demo-grid{padding:7px;border-radius:24px}.site .plan{padding:24px}.site .price b{font-size:46px}.site .hero-text .row{width:100%}.site .ind .art{margin-bottom:18px;aspect-ratio:16/7}.site .steps{gap:14px}.site .credits>div{grid-template-columns:46px 1fr;column-gap:16px}.site .credits .icon{grid-row:1/3}.site .credits p{grid-column:2}}
+@media(max-width:699px){.site .site-head{border-radius:22px;margin-bottom:-78px}.site .site-head .wrap{padding-inline:18px 8px;min-height:60px}.site .hero{padding:112px 0 56px}.site .hero .wrap{gap:40px}.site .band{padding:52px 0}.site .band>.wrap{gap:28px}.site .page-top{padding-top:120px}.site .plan{padding:24px}.site .price b{font-size:46px}.site .hero-text .row{width:100%}.site .ind .art{margin-bottom:18px;aspect-ratio:16/7}.site .steps{gap:14px}.site .credits>div{grid-template-columns:46px 1fr;column-gap:16px}.site .credits .icon{grid-row:1/3}.site .credits p{grid-column:2}}
 @media(max-width:379px){.site .wrap{width:calc(100% - 28px)}.site .compare{font-size:12px}.site .compare thead th{font-size:13px}.site .compare :is(th,td){padding-inline:1px}}
 @media(min-width:700px) and (max-width:999px){.site .ind-list{grid-template-columns:repeat(2,minmax(0,1fr))}.site .ind:last-child{grid-column:1/-1}.site .ind:last-child .art{aspect-ratio:16/5}.site .plan{padding:24px 20px}.site .price b{font-size:44px}.site .path{padding:26px}}
 @media(min-width:700px){.site .steps li:not(:last-child)::after{top:27px;inset-inline:70px 4px;background:linear-gradient(90deg,color-mix(in srgb,var(--blue) 50%,transparent),color-mix(in srgb,var(--blue) 12%,transparent))}.site .plan:not(.mid){margin-block:16px}.site .plan.mid{padding-block:48px}.site .hero .chips{justify-content:center}.site .chat-log{height:330px}}
-@media(min-width:1000px){.site .band{padding:112px 0}.site .hero .chip{padding:10px 18px;font-size:15px}.site .hero .chips{gap:8px}.site .hero .demo-grid{grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);width:min(1080px,100%);margin-inline:auto}.site .hero .team-view{grid-template-columns:1fr}.site .hero .team-view .small{display:block}.site .ind-list{gap:20px}.site .ind:nth-child(n+4) .art{aspect-ratio:16/6}.site .trust{grid-template-columns:repeat(4,minmax(0,1fr))}.site .pilot{gap:64px}}
+@media(min-width:1000px){.site .band{padding:112px 0}.site .hero .chip{padding:10px 18px;font-size:15px}.site .hero .chips{gap:8px}.site .ind-list{gap:20px}.site .ind:nth-child(n+4) .art{aspect-ratio:16/6}.site .trust{grid-template-columns:repeat(4,minmax(0,1fr))}}
 
 /* Movement: one soft rise on arrival, tied to scrolling. Off when the visitor asks for less motion. */
 @media(prefers-reduced-motion:no-preference){
   .site .hero-text>*{animation:rise .8s var(--ease) backwards}.site .hero-text>:nth-child(2){animation-delay:.06s}.site .hero-text>:nth-child(3){animation-delay:.12s}.site .hero-text>:nth-child(n+4){animation-delay:.18s}
-  .site .hero-demo{animation:rise 1s .26s var(--ease) backwards}
+
   @keyframes rise{from{opacity:0;transform:translateY(22px)}}
-  @supports(animation-timeline:view()){.site :is(.band-head,.steps,.ind,.path,.pilot,.plans,.rule,.trust>a,.contact-band .card){animation:rise linear backwards;animation-timeline:view();animation-range:entry 0% entry 55%}.site .page-top :is(.plans,.card){animation:none}}
+  @supports(animation-timeline:view()){.site :is(.band-head,.steps,.ind,.path,.plans,.rule,.trust>a,.contact-band .card){animation:rise linear backwards;animation-timeline:view();animation-range:entry 0% entry 55%}.site .page-top :is(.plans,.card){animation:none}}
 }
 
 /* Two other directions for the first screen, a choice for staff in Customize. */
 [data-look=grid] .site .hero{background:radial-gradient(50% 60% at 78% 40%,color-mix(in srgb,var(--blue) 20%,transparent),transparent 72%),var(--color-surface)}
 [data-look=grid] .site .hero .ribbon{opacity:1;height:auto;inset:0;-webkit-mask:radial-gradient(80% 80% at 60% 20%,var(--color-strong),transparent);mask:radial-gradient(80% 80% at 60% 20%,var(--color-strong),transparent);background:linear-gradient(var(--hair) 1px,transparent 1px) 0 0/56px 56px,linear-gradient(90deg,var(--hair) 1px,transparent 1px) 0 0/56px 56px}
 [data-look=beam] .site .hero{background:radial-gradient(50% 60% at 85% 0,color-mix(in srgb,var(--color-surface) 34%,transparent),transparent 70%),radial-gradient(40% 34% at 0 30%,color-mix(in srgb,var(--color-strong) 22%,transparent),transparent 70%),linear-gradient(180deg,var(--blue) 0 62%,var(--color-surface) 62%)}
-[data-look=beam] .site .hero-text,[data-look=beam] .site .hero-text :is(.eyebrow,.lead,.small),[data-look=beam] .site .hero .demo-title{color:var(--color-on-primary)}
+[data-look=beam] .site .hero-text,[data-look=beam] .site .hero-text :is(.eyebrow,.lead,.small){color:var(--color-on-primary)}
 [data-look=beam] .site .hero .chip.on{background:var(--lime);border-color:var(--lime);color:var(--color-strong)}
 [data-look=beam] .site .hero .ribbon{opacity:.3;background:var(--color-on-primary)}
 [data-look=beam] .site .hero-text .btn:not(.quiet){background-color:var(--lime);color:var(--color-strong)}
 [data-look=beam] .site .hero-text .btn.quiet{background-color:transparent;color:var(--color-on-primary);border-color:color-mix(in srgb,var(--color-on-primary) 55%,transparent)}
-@media(min-width:1000px){[data-look=grid] .site .hero .wrap{grid-template-columns:minmax(0,.92fr) minmax(0,1fr);gap:56px;align-items:start}[data-look=grid] .site .hero-text{text-align:start;justify-items:start;padding-top:72px}[data-look=grid] .site .hero-text .row{justify-content:flex-start}[data-look=grid] .site .hero h1{font-size:clamp(44px,4.9vw,64px)}[data-look=grid] .site .hero .demo-title{text-align:start}[data-look=grid] .site .hero .chips{justify-content:flex-start}[data-look=grid] .site .hero .chip{padding:8px 13px;font-size:14px}[data-look=grid] .site .hero .demo-grid{grid-template-columns:1fr}[data-look=grid] .site .hero .team-view .small{display:none}}
+@media(min-width:1000px){[data-look=grid] .site .hero .wrap{grid-template-columns:minmax(0,.92fr) minmax(0,1fr);gap:56px;align-items:start}[data-look=grid] .site .hero-text{text-align:start;justify-items:start;padding-top:72px}[data-look=grid] .site .hero-text .row{justify-content:flex-start}[data-look=grid] .site .hero h1{font-size:clamp(44px,4.9vw,64px)}[data-look=grid] .site .hero .chips{justify-content:flex-start}[data-look=grid] .site .hero .chip{padding:8px 13px;font-size:14px}}
+
+/* First screen: the words on one side, the Try Demo form on the other. */
+@media(min-width:1000px){.site .hero .wrap{grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:64px;align-items:center}.site .hero-text{text-align:start;justify-items:start;margin:0}.site .hero-text .row{justify-content:flex-start}.site .hero h1{font-size:clamp(44px,5vw,68px)}}
+@media(min-width:700px) and (max-width:999px){.site .hero-form{width:min(620px,100%);margin-inline:auto}}
+.site .hero-form,.site .try .card{box-shadow:var(--e3);padding:clamp(22px,2.6vw,34px)}
+.site .trial .card-title{font-size:24px;letter-spacing:-.02em}.site .trial .btn{width:100%}.site .trial .row .btn{width:auto}
+.site .trial .plain-steps{display:grid;gap:8px}
+.site .try{align-items:start;gap:40px}@media(min-width:1000px){.site .try{grid-template-columns:minmax(0,1fr) minmax(0,.92fr);gap:72px}}
+.site .page-top .try h1{font-size:clamp(34px,4.2vw,54px)}
+.site .try-steps .steps{gap:18px}.site .flow3 .card{display:grid;gap:14px;align-content:start}

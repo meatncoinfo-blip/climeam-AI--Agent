@@ -1,7 +1,7 @@
 /* Small building blocks for every screen. Everything is built with DOM nodes, never with HTML strings from saved data,
    so a customer's text can never run as code. */
 (function (win) {
-  var doc = document, I = win.I18N, A = win.App = { me: { signedIn: false }, online: false, demo: false };
+  var doc = document, I = win.I18N, A = win.App = { me: { signedIn: false }, online: false };
 
   function h(tag, props) {
     var el = doc.createElement(tag), p = props || {};
@@ -126,7 +126,7 @@
   }
 
   // ---------- Dates and money ----------
-  function zone() { return (A.demo ? win.DemoApi.zone() : (A.me.workspaceZone || (A.me.preferences && A.me.preferences.timezone))) || undefined; }
+  function zone() { return A.me.workspaceZone || (A.me.preferences && A.me.preferences.timezone) || undefined; }
   function when(v) { return v ? I.date(v, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone() }) : '-'; }
   function day(v) { return v ? I.date(String(v).length === 10 ? v + 'T12:00:00Z' : v, { day: 'numeric', month: 'short', year: 'numeric', timeZone: String(v).length === 10 ? 'UTC' : zone() }) : '-'; }
   function ago(v) { if (!v) return '-'; var m = Math.round((Date.now() - new Date(v)) / 6e4); return m < 1 ? 'Now' : m < 60 ? I.t('{0} min', m) : m < 1440 ? I.t('{0} h', Math.round(m / 60)) : day(v); }

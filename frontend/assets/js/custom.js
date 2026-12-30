@@ -3,11 +3,10 @@
 (function (win) {
   var A = win.App, h = A.h, icon = A.icon, C = win.Climeam.customize, doc = document, root = doc.documentElement;
   A.site = {};          // published settings of the website, from GET /api/site
-  A.sampleClient = {};  // published in the sample admin dashboard, for the demo of this browser tab only
 
   function editing(scope) { var e = A.editing; return e && e.live && e.scope === scope ? e : null; }
   A.siteNow = function () { var e = editing('site'); return C.merge('site', e ? e.value : A.site); };
-  A.clientNow = function (d) { var e = editing('client'); return e ? C.merge('client', e.everybody, e.value) : (d && d.custom) || C.merge('client', A.sampleClient); };
+  A.clientNow = function (d) { var e = editing('client'); return e ? C.merge('client', e.everybody, e.value) : (d && d.custom) || C.merge('client'); };
   // scope: 'site', 'client', or nothing for the staff pages, which always keep the original look and words.
   A.wear = function (scope, v) {
     win.I18N.wording(scope ? v.texts : {});

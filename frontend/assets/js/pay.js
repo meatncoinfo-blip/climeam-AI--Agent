@@ -32,17 +32,15 @@
     if (i.status === 'paid') { clean(); tries = 0; return [result('good', 'Payment received', I.t('Thank you. Invoice {0} is paid.', i.number) + ' ' + I.t(i.kind === 'subscription' ? 'Your plan is active.' : i.kind === 'credit_pack' ? 'Your credits are ready.' : ''), home)]; }
     if (i.status !== 'open') return [result('bad', 'This invoice is closed', 'There is nothing to pay here.', home)];
     if (from === 'sent' && tries < 15) { tries++; timer = setTimeout(function () { if (win.location.hash === '#/app/billing/pay-' + id) A.render(true); }, 3000); return [result('wait', 'Confirming your payment', 'This takes a few seconds. You can also close this page. The payment is safe.', [btn('All invoices', '#/app/billing/invoices', 'quiet')])]; }
-    var ways = A.demo ? ['card', 'paypal', 'payoneer'] : b.methods, state = (b.started || {})[id], msg = from === 'stopped' ? note('info', 'The payment was stopped. No money was taken.') : from === 'failed' ? note('bad', h('b', {}, 'The payment did not go through'), h('p', {}, 'No money was taken. Try again or choose another way to pay.')) : from === 'sent' ? note('info', h('b', {}, 'We are still waiting for the confirmation'), h('p', {}, 'Some payments take longer. Please do not pay again. Write to Climeam support if nothing changes by tomorrow.')) : null;
+    var ways = b.methods, state = (b.started || {})[id], msg = from === 'stopped' ? note('info', 'The payment was stopped. No money was taken.') : from === 'failed' ? note('bad', h('b', {}, 'The payment did not go through'), h('p', {}, 'No money was taken. Try again or choose another way to pay.')) : from === 'sent' ? note('info', h('b', {}, 'We are still waiting for the confirmation'), h('p', {}, 'Some payments take longer. Please do not pay again. Write to Climeam support if nothing changes by tomorrow.')) : null;
     clean(); if (from === 'sent') tries = 0;
     if (ways.indexOf(chosen) < 0) chosen = state && ways.indexOf('payoneer') > -1 ? 'payoneer' : ways[0];
     if (!ways.length) return [h('h1', {}, 'Payment'), h('div', { class: 'pay' }, h('div', { class: 'pay-main' }, msg, note('info', h('b', {}, 'Online payment is not connected yet'), h('p', {}, 'Climeam confirms your payment by hand. Write to support for the bank details.')), btn('Write to support', '#/app/support')), summary(i))];
     var list = h('div', { class: 'pay-ways', role: 'radiogroup', 'aria-label': 'Way to pay' }), foot = h('div', { class: 'pay-foot' });
     function pay(method) {
-      if (A.demo) return new Promise(function (r) { setTimeout(r, 700); }).then(function () { return api('POST', '/demo/pay', { invoiceId: id }); }).then(function () { A.render(true); });
       return api('POST', '/api/billing/checkout', { invoiceId: id, method: method }).then(function (r) { win.location.href = r.url; return new Promise(function () { /* the page changes now */ }); });
     }
     function payoneer() {
-      if (A.demo) return [btn('Pay with Payoneer (demo)', function () { return pay('payoneer'); }, 'big')];
       function send(v) { return api('POST', '/api/billing/payoneer', Object.assign({ invoiceId: id }, v && v.reference ? { reference: v.reference } : {})).then(function () { A.toast('Thank you. The team checks it.'); A.render(true); }); }
       if (state === 'reported') return [note('info', h('b', {}, 'We are checking your Payoneer payment'), h('p', {}, 'The team confirms it by hand. This page changes when it is done.'))];
       if (!b.payoneerLink) return state === 'requested' ? [note('info', h('b', {}, 'Your request has arrived'), h('p', {}, I.t('Payoneer sends a payment request to {0}. Pay it from that email.', b.profile.sendTo)))] : [btn('Ask for a Payoneer payment request', function () { return send(); }, 'big'), h('p', { class: 'hint' }, I.t('It arrives by email at {0}.', b.profile.sendTo))];
@@ -50,9 +48,9 @@
     }
     function draw() {
       list.replaceChildren.apply(list, ways.map(function (k) { var w = WAYS[k], on = k === chosen; return h('label', { class: 'pay-way' + (on ? ' on' : '') }, h('input', { type: 'radio', name: 'way', value: k, checked: on, onchange: function () { chosen = k; draw(); list.querySelector('input:checked').focus(); } }), k === 'paypal' ? logo('paypal', '') : h('span', { class: 'pay-icon' }, icon(w[0])), h('span', { class: 'pay-text' }, h('b', { translate: k === 'card' ? null : 'no' }, w[1]), h('small', {}, w[2])), w[3].length ? A.payLogos(w[3]) : null); }));
-      foot.replaceChildren.apply(foot, (chosen === 'payoneer' ? payoneer() : [btn(chosen === 'card' ? I.t('Pay {0} by card', money(i)) : I.t('Pay {0} with PayPal', money(i)), function () { return pay(chosen); }, 'big')]).concat(WAYS[chosen][4] && !A.demo ? h('p', { class: 'pay-safe' }, icon('shield'), h('span', {}, WAYS[chosen][4])) : null, A.demo ? h('p', { class: 'pay-safe' }, icon('shield'), h('span', {}, 'This is a demo. No money moves and no card is asked.')) : null, after(i) ? h('p', { class: 'pay-safe' }, icon('calendar'), h('span', {}, after(i))) : null).filter(Boolean));
+      foot.replaceChildren.apply(foot, (chosen === 'payoneer' ? payoneer() : [btn(chosen === 'card' ? I.t('Pay {0} by card', money(i)) : I.t('Pay {0} with PayPal', money(i)), function () { return pay(chosen); }, 'big')]).concat(WAYS[chosen][4] ? h('p', { class: 'pay-safe' }, icon('shield'), h('span', {}, WAYS[chosen][4])) : null, after(i) ? h('p', { class: 'pay-safe' }, icon('calendar'), h('span', {}, after(i))) : null).filter(Boolean));
     }
     draw();
-    return [h('div', { class: 'pay-head' }, mini('Back', '#/app/billing/invoices', '', 'back'), h('h1', {}, 'How do you want to pay?')), !A.demo && b.testMode && note('warn', 'Test mode is on. No real money moves.'), msg, h('div', { class: 'pay' }, h('div', { class: 'pay-main' }, list, foot), summary(i))];
+    return [h('div', { class: 'pay-head' }, mini('Back', '#/app/billing/invoices', '', 'back'), h('h1', {}, 'How do you want to pay?')), b.testMode && note('warn', 'Test mode is on. No real money moves.'), msg, h('div', { class: 'pay' }, h('div', { class: 'pay-main' }, list, foot), summary(i))];
   };
 })(window);

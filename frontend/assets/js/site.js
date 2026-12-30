@@ -1,6 +1,6 @@
-/* Public pages: home, product, industries with live sample agents, pricing, workspace, policies, case study and the demo purchase. */
+/* Public pages: home, product, industries, pricing, workspace, policies and the Try Demo form. */
 (function (win) {
-  var A = win.App, C = win.Climeam.customize, h = A.h, icon = A.icon, btn = A.btn, K = win.Climeam, P = K.plans, IND = K.industries, AG = K.agent, I = win.I18N, doc = document;
+  var A = win.App, C = win.Climeam.customize, h = A.h, icon = A.icon, btn = A.btn, K = win.Climeam, P = K.plans, IND = K.industries, I = win.I18N, doc = document;
   var PAGES = [['#/', 'Home', 'home'], ['#/product', 'Product', 'spark'], ['#/industries', 'Industries', 'store'], ['#/pricing', 'Pricing', 'card'], ['#/workspace', 'Workspace', 'inbox']];
   // The menu in the order that staff chose. Home is '#/', every other page is '#/' and its key.
   function menuNow(v) { return C.shown(C.SITE_MENU, v.menu).map(function (x) { return PAGES.filter(function (p) { return p[0] === (x[0] === 'home' ? '#/' : '#/' + x[0]); })[0]; }); }
@@ -9,78 +9,62 @@
   // ---------- Header, footer and phone menu ----------
   A.frame = function (now) {
     var v = A.siteNow(), MENU = menuNow(v); A.wear('site', v);
-    var signed = A.me.signedIn, account = signed ? (A.me.user && A.me.user.isCompanyAdmin && !A.me.workspaceId ? ['/admin#/company/overview', 'Admin dashboard'] : ['#/app', 'My dashboard']) : ['#/signin', 'Sign in'];
+    var signed = A.me.signedIn, account = signed ? ['#/app', 'My dashboard'] : ['#/signin', 'Sign in'];
     function link(x) { return h('a', { href: x[0], 'aria-current': x[0] === now ? 'page' : null }, x[1]); }
     doc.body.className = 'site';
     doc.getElementById('top').replaceChildren(A.notice(v.notice, 'site-notice') || '', h('header', { class: 'site-head' }, h('div', { class: 'wrap head-row' }, h('a', { class: 'brand', href: '#/', 'aria-label': 'Climeam, home page' }, logo(), logo(true)),
       h('nav', { class: 'main-nav', 'aria-label': 'Main menu' }, MENU.map(link), link(account)), btn('Try Demo', '#/demo', 'head-demo'),
       h('button', { class: 'icon-btn head-menu', type: 'button', 'aria-label': 'Open menu', onclick: menu }, icon('menu')))));
-    doc.getElementById('bottom').replaceChildren(footer(v, MENU), h('nav', { class: 'bottom-nav', 'aria-label': 'Quick menu' }, MENU.filter(function (x) { return /^#\/(industries|pricing)?$/.test(x[0]); }).concat([['#/demo', 'Try Demo', 'chat'], [account[0], account[1] === 'Sign in' ? 'Sign in' : 'Dashboard', 'users']]).map(function (x) { return h('a', { href: x[0], 'aria-current': x[0] === now ? 'page' : null }, icon(x[2]), h('span', {}, x[1])); })));
-    function menu() { var d = A.sheet('Menu', h('nav', { class: 'menu-list', 'aria-label': 'Main menu' }, MENU.concat([[account[0], account[1], 'users'], ['#/demo', 'Try Demo', 'chat'], ['#/policies', 'Trust and policies', 'shield'], ['#/contact', 'Contact us', 'mail']]).map(function (x) { return h('a', { href: x[0], onclick: function () { d.close(); } }, icon(x[2]), x[1]); })), { cls: 'menu-sheet' }); }
+    doc.getElementById('bottom').replaceChildren(footer(v, MENU), h('nav', { class: 'bottom-nav', 'aria-label': 'Quick menu' }, MENU.filter(function (x) { return /^#\/(industries|pricing)?$/.test(x[0]); }).concat([['#/demo', 'Try Demo', 'spark'], [account[0], account[1] === 'Sign in' ? 'Sign in' : 'Dashboard', 'users']]).map(function (x) { return h('a', { href: x[0], 'aria-current': x[0] === now ? 'page' : null }, icon(x[2]), h('span', {}, x[1])); })));
+    function menu() { var d = A.sheet('Menu', h('nav', { class: 'menu-list', 'aria-label': 'Main menu' }, MENU.concat([[account[0], account[1], 'users'], ['#/demo', 'Try Demo', 'spark'], ['#/policies', 'Trust and policies', 'shield'], ['#/contact', 'Contact us', 'mail']]).map(function (x) { return h('a', { href: x[0], onclick: function () { d.close(); } }, icon(x[2]), x[1]); })), { cls: 'menu-sheet' }); }
   };
   function footer(v, menu) {
     function on(x) { return !/^#\/(product|industries|pricing)$/.test(x[0]) || menu.some(function (m) { return m[0] === x[0]; }); }
     function col(title, list) { return h('div', {}, h('h2', {}, title), list.map(function (x) { return h('a', { href: x[0] }, x[1]); })); }
     return h('footer', { class: 'site-foot' }, h('div', { class: 'wrap foot-grid' }, h('div', {}, logo(true), h('p', {}, 'Reach that performs.'), h('p', { class: 'small' }, 'AI agent and CRM for local businesses.'), A.contactBox(v)),
-      col('Product', [['#/product', 'What it does'], ['#/industries', 'Industries'], ['#/pricing', 'Pricing'], ['#/case-study', 'Case study'], ['#/start', 'Demo purchase']].filter(on)), col('Trust and policies', POLICY_LIST.map(function (k) { return ['#/policies/' + k, POLICIES[k].title]; })), col('Contact', [['#/contact', 'Contact us'], ['#/signin', 'Sign in'], ['#/signup', 'Create account'], ['#/app/settings/language', 'Language']])));
+      col('Product', [['#/product', 'What it does'], ['#/industries', 'Industries'], ['#/pricing', 'Pricing'], ['#/demo', 'Try Demo']].filter(on)), col('Trust and policies', POLICY_LIST.map(function (k) { return ['#/policies/' + k, POLICIES[k].title]; })), col('Contact', [['#/contact', 'Contact us'], ['#/signin', 'Sign in'], ['#/signup', 'Create account'], ['#/app/settings/language', 'Language']])));
   }
   function page(now, title, nodes) { A.frame(now); A.show(title, nodes, 'site-main'); }
   function section(cls, nodes) { return h('section', { class: 'band ' + (cls || '') }, h('div', { class: 'wrap' }, [].slice.call(arguments, 1))); }
   function head(eyebrow, title, text) { return h('div', { class: 'band-head' }, eyebrow && h('p', { class: 'eyebrow' }, eyebrow), h('h2', {}, title), text && h('p', { class: 'lead' }, text)); }
 
-  // ---------- Sample agent: a real chat with the built-in agent ----------
-  function sampleProfile(key) { var s = IND[key]; return Object.assign({}, s, { can: { booking: key !== 'ecommerce', orders: s.products.some(function (p) { return p.kind === 'product'; }) } }); }
-  function demoChat(first, opt) {
-    var key = first, state, replies, count, box = h('div', { class: 'demo' }), log, saved, meter, input, busy;
-    function bubble(from, text) { var b = h('div', { class: 'bubble ' + from }, h('span', { class: 'sr' }, from === 'me' ? 'Customer: ' : 'AI assistant: '), h('span', { translate: 'no' }, text)); log.append(b); log.scrollTop = log.scrollHeight; }
-    function record(ic, title, lines) { var e = saved.querySelector('.saved-empty'); if (e) e.remove(); saved.append(h('li', {}, icon(ic), h('div', {}, h('b', {}, title), lines.filter(Boolean).map(function (x) { return h('span', { translate: 'no' }, x); })))); }
-    function say(text) {
-      text = text.trim(); if (!text || busy) return; busy = true; bubble('me', text); input.value = '';
-      var typing = h('div', { class: 'bubble ai typing', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')); setTimeout(function () { log.append(typing); log.scrollTop = log.scrollHeight; }, 120);
-      setTimeout(function () {
-        var p = sampleProfile(key), r = AG.reply(p, state, text), answer = r.text; state = r.state; replies++;
-        r.actions.forEach(function (a) {
-          var who = [a.name, a.phone || a.email].filter(Boolean).join(', ');
-          if (a.type === 'lead') record('users', 'New lead saved', [who || 'Website visitor', a.interest]);
-          if (a.type === 'booking') { var b = 'BKG-' + (++count); answer = answer.replace('{ref}', b); record('calendar', 'Booking saved', [b + ', ' + a.service, K.slots.showDate(a.date) + ', ' + K.slots.show(a.time), who]); }
-          if (a.type === 'order') { var o = 'ORD-' + (++count), t = K.invoice.totals({ items: a.items, deliveryCharge: a.deliveryCharge }); answer = answer.replace('{ref}', o); record('bag', 'Order saved, cash on delivery confirmed', [o + ', ' + AG.money(t.total, p.currency), who]); record('receipt', 'Invoice made for this order', ['INV-' + count + ', ' + AG.money(t.total, p.currency)]); }
-          if (a.type === 'handover') record('bell', 'A person is needed', [a.reason]);
-          if (a.type === 'optout') record('x', 'No more offers to this customer', []);
-        });
-        typing.remove(); bubble('ai', answer); busy = false; count_();
-      }, 650);
+  // ---------- Try Demo: a real trial account, and the sign-in arrives by email ----------
+  function trialForm(title) {
+    var box = h('div', { class: 'trial' });
+    function start(old) {
+      var v = old || {};
+      box.replaceChildren(h('h2', { class: 'card-title' }, title || 'Get your sign-in by email'), h('p', { class: 'small' }, 'Fill in the form. We send your email address and a temporary password. 14 days free, no card needed.'),
+        A.form([h('div', { class: 'grid2' }, A.field('Your name', 'name', { autocomplete: 'name', maxlength: 100, value: v.name }), A.field('Business name', 'businessName', { autocomplete: 'organization', maxlength: 100, value: v.businessName })),
+          A.field('Business type', 'industry', { value: v.industry || '', options: [['', 'Choose one']].concat(A.industryOptions()) }), A.field('Email', 'email', { type: 'email', autocomplete: 'email', value: v.email }),
+          A.field('I accept the terms and the privacy policy', 'acceptTerms', { type: 'checkbox' }), trap()], 'Email me my sign-in', function (d) {
+          d.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; return A.raw('POST', '/api/auth/trial', A.clean(d)).then(function (x) { sent(d, x.emailed); });
+        }), h('p', { class: 'small' }, 'Read the ', h('a', { href: '#/policies/terms' }, 'terms'), ' and the ', h('a', { href: '#/policies/privacy' }, 'privacy policy'), '.'));
     }
-    function count_() { var c = P.countedConversations(replies), inside = replies ? (replies - 1) % 10 + 1 : 0; meter.replaceChildren(h('div', { class: 'dots', 'aria-hidden': 'true' }, Array.from({ length: 10 }, function (_, i) { return h('i', { class: i < inside ? 'on' : '' }); })), h('p', {}, I.t('{0} of 10 AI replies used. Counted conversations: {1}', inside, replies ? c : 0))); }
-    function draw() {
-      var s = IND[key]; state = {}; replies = 0; count = 1000; busy = false;
-      log = h('div', { class: 'chat-log', role: 'log', 'aria-live': 'polite', 'aria-label': 'Sample chat', tabindex: 0 }); saved = h('ul', { class: 'saved' }, h('li', { class: 'saved-empty' }, 'Book, order or leave a phone number in the chat. The record appears here.')); meter = h('div', { class: 'rule-meter' });
-      input = h('input', { type: 'text', maxlength: 500, placeholder: 'Write as a customer', 'aria-label': 'Write as a customer', autocomplete: 'off', enterkeyhint: 'send' });
-      box.replaceChildren(h('div', { class: 'chips scroll', role: 'group', 'aria-label': 'Choose a business type' }, Object.keys(IND).map(function (k) { return h('button', { type: 'button', class: 'chip' + (k === key ? ' on' : ''), 'aria-pressed': String(k === key), onclick: function () { key = k; draw(); if (opt && opt.changed) opt.changed(k); } }, icon(IND[k].icon), IND[k].label); })),
-        h('div', { class: 'demo-grid' }, h('div', { class: 'chat-window' }, h('div', { class: 'chat-top' }, h('img', { src: '/brand/icon-blue.svg', alt: '', width: 36, height: 36 }), h('div', {}, h('b', { translate: 'no' }, s.name), h('span', {}, 'AI assistant, sample business'))), log,
-          h('div', { class: 'quick' }, s.quick.map(function (q) { return h('button', { type: 'button', translate: 'no', onclick: function () { say(q); } }, q); })),
-          h('form', { class: 'composer', onsubmit: function (e) { e.preventDefault(); say(input.value); } }, input, h('button', { class: 'icon-btn send', type: 'submit', 'aria-label': 'Send' }, icon('send')))),
-        h('aside', { class: 'team-view' }, h('h3', {}, 'What the team sees'), saved, meter, h('p', { class: 'small' }, 'Sample agent with sample data. Nothing is sent or stored.'))));
-      bubble('ai', s.greeting); count_();
+    function sent(d, emailed) {
+      var top = h('h2', { class: 'card-title', tabindex: -1 }, emailed ? 'Check your email' : 'Your request has arrived');
+      box.replaceChildren.apply(box, [h('span', { class: 'step-icon' }, icon(emailed ? 'mail' : 'check')), top].concat(emailed
+        ? [h('p', {}, 'We sent the sign-in to this address:'), h('p', { class: 'trial-mail' }, A.own(d.email)), h('ol', { class: 'plain-steps' }, h('li', {}, 'Open the email. It can take a minute. Look in the spam folder too.'), h('li', {}, 'Sign in with your email and the temporary password.'), h('li', {}, 'Choose your own password. Then your dashboard opens.')), h('div', { class: 'row' }, btn('Go to sign in', '#/signin'), A.mini('Use another email', function () { start(d); }, '', 'back'))]
+        : [h('p', {}, 'Our email service is not connected yet, so no email was sent. The team has your request and writes to you at this address:'), h('p', { class: 'trial-mail' }, A.own(d.email)), h('p', {}, 'You can also start at once and choose a password yourself.'), h('div', { class: 'row' }, btn('Create account', '#/signup'))])); top.focus();
     }
-    draw(); box.say = say; return box;
+    start(); return box;
   }
-  A.sampleProfile = sampleProfile;
 
   // ---------- Shared parts ----------
   var STEPS = [['card', 'Choose plan', 'Starter, Growth or Pro. 14 days free.'], ['book', 'Teach AI', 'Add services, prices and common questions.'], ['plug', 'Connect channels', 'Start with website chat. Add WhatsApp and social later.'], ['chat', 'Test', 'Write as a customer and check every answer.'], ['rocket', 'Go live', 'The agent replies. The team watches and can step in.']];
-  function steps(now) { return h('ol', { class: 'steps' }, STEPS.map(function (s, i) { return h('li', { class: now === undefined ? '' : i < now ? 'done' : i === now ? 'now' : '', 'aria-current': i === now ? 'step' : null }, h('span', { class: 'step-icon' }, icon(now !== undefined && i < now ? 'check' : s[0])), h('b', {}, s[1]), h('p', {}, s[2])); })); }
-  function planCard(k, action) {
+  function steps(list) { return h('ol', { class: 'steps' }, (list || STEPS).map(function (s) { return h('li', {}, h('span', { class: 'step-icon' }, icon(s[0])), h('b', {}, s[1]), h('p', {}, s[2])); })); }
+  function planCard(k) {
     var p = P.PLANS[k], LINES = { starter: ['WhatsApp', 'Simple CRM: contacts, notes, follow-up list', 'Invoices for customers', '2 team seats'], growth: ['WhatsApp, Instagram and Facebook', 'Standard CRM: pipeline, tasks, templates', 'Bookings, orders and invoices', '5 team seats'], pro: ['All channels, with website chat', 'Advanced CRM, campaigns and chatbot flows', 'ERP/CRM sync, fraud checker, white-label chat', '15 team seats'] };
-    return h('article', { class: 'plan' + (k === 'growth' ? ' mid' : '') }, h('h3', {}, p.name), h('p', { class: 'plan-for' }, { starter: 'For one shop with one channel', growth: 'For busy social inboxes', pro: 'For teams that sell on every channel' }[k]), h('p', { class: 'price' }, h('b', {}, I.money(p.priceUsdMonthly, 'USD')), ' ', h('span', {}, 'per month')), h('p', { class: 'plan-count' }, I.t('{0} conversations every month', I.number(p.conversationsPerMonth))), h('ul', { class: 'ticks' }, LINES[k].map(function (x) { return h('li', {}, icon('check'), x); })), action || btn('Choose ' + p.name, '#/start/' + k, k === 'growth' ? '' : 'quiet'));
+    return h('article', { class: 'plan' + (k === 'growth' ? ' mid' : '') }, h('h3', {}, p.name), h('p', { class: 'plan-for' }, { starter: 'For one shop with one channel', growth: 'For busy social inboxes', pro: 'For teams that sell on every channel' }[k]), h('p', { class: 'price' }, h('b', {}, I.money(p.priceUsdMonthly, 'USD')), ' ', h('span', {}, 'per month')), h('p', { class: 'plan-count' }, I.t('{0} conversations every month', I.number(p.conversationsPerMonth))), h('ul', { class: 'ticks' }, LINES[k].map(function (x) { return h('li', {}, icon('check'), x); })), btn('Choose ' + p.name, '#/signup/' + k, k === 'growth' ? '' : 'quiet'));
   }
   function plans() { return h('div', { class: 'plans' }, ['starter', 'growth', 'pro'].map(function (k) { return planCard(k); })); }
   function rule() {
     function pack(on, text) { return h('div', { class: 'rule-pack' }, h('div', { class: 'dots', 'aria-hidden': 'true' }, Array.from({ length: 10 }, function () { return h('i', { class: 'on' }); })), h('b', {}, on), h('p', {}, text)); }
     return h('div', { class: 'rule' }, h('div', { class: 'rule-text' }, h('h3', {}, 'What is 1 conversation?'), h('p', {}, 'The same customer, on the same channel, within 24 hours, with up to 10 AI replies.'), h('p', {}, 'Replies written by the team are free. Customer messages are free.')), h('div', { class: 'rule-packs' }, pack('1 conversation', 'AI replies 1 to 10'), pack('2 conversations', 'AI replies 11 to 20')));
   }
+  function trap() { return h('div', { class: 'trap', 'aria-hidden': 'true' }, h('input', { name: 'website', tabindex: -1, autocomplete: 'off', 'aria-label': 'Leave this empty' })); } // a hidden field that only robots fill in
   function contactForm() {
-    var f = A.form([A.field('Name', 'name', { autocomplete: 'name' }), A.field('Email', 'email', { type: 'email', autocomplete: 'email' }), A.field('Business name', 'business', { autocomplete: 'organization' }), A.field('Message', 'message', { area: true, rows: 4 }), h('div', { class: 'trap', 'aria-hidden': 'true' }, h('input', { name: 'website', tabindex: -1, autocomplete: 'off', 'aria-label': 'Leave this empty' }))], 'Send message', function (d) {
-      return A.raw('POST', '/api/contact', A.clean(d)).then(function () { f.replaceWith(A.note('good', 'Thank you. The message has arrived. The Climeam team will answer by email.')); }, function (e) { if (e.status === 0 || e.status === 404 || e.status === 405 || e.status === 501 || e.status === 502) throw { status: 1, message: 'This copy of the site is not connected to a server, so the message was not sent.' }; throw e; });
+    var f = A.form([A.field('Name', 'name', { autocomplete: 'name' }), A.field('Email', 'email', { type: 'email', autocomplete: 'email' }), A.field('Business name', 'business', { autocomplete: 'organization' }), A.field('Message', 'message', { area: true, rows: 4 }), trap()], 'Send message', function (d) {
+      return A.raw('POST', '/api/contact', A.clean(d)).then(function () { f.replaceWith(A.note('good', 'Thank you. The message has arrived. The Climeam team will answer by email.')); }, function (e) { if (e.status === 0 || e.status === 404 || e.status === 405 || e.status === 501 || e.status === 502) throw { status: 1, message: 'The server did not answer, so the message was not sent. Please try again later.' }; throw e; });
     });
     return f;
   }
@@ -95,27 +79,23 @@
   function cells(x, y, cols, lines, dx, dy, base, marked) { var out = ''; for (var i = 0; i < cols * lines; i++) out += '<rect class="' + (marked[i] || base) + '" x="' + (x + i % cols * dx) + '" y="' + (y + Math.floor(i / cols) * dy) + '" width="22" height="16" rx="5"/>'; return out; }
   function rows(x, y, widths) { return widths.map(function (w, i) { return '<rect class="ln" x="' + x + '" y="' + (y + i * 18) + '" width="' + w + '" height="7" rx="3.5"/>'; }).join(''); }
   function art(k) { var t = doc.createElement('template'); t.innerHTML = '<svg class="art" viewBox="0 0 400 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect class="bg" x="-400" width="1200" height="200"/><circle class="glow" cx="330" cy="30" r="130"/><circle class="glow" cx="60" cy="200" r="90"/>' + ART[k] + '</svg>'; return t.content.firstChild; }
-  function industryCards() { return h('div', { class: 'ind-list' }, Object.keys(IND).map(function (k) { var x = IND[k]; return h('a', { class: 'ind', href: '#/industries/' + k }, art(k), h('span', { class: 'tile' }, icon(x.icon)), h('div', {}, h('p', { class: 'ind-name' }, x.label), h('h3', {}, x.outcome), h('p', {}, x.problem)), h('span', { class: 'ind-go' }, 'Chat with this agent', icon('arrow'))); })); }
-  var PILOT = [['1,240', 'messages answered'], ['86', 'orders captured'], ['31 h', 'team time saved'], ['22', 'repeat customers']];
-  function pilot() { return h('div', { class: 'pilot' }, h('div', {}, h('p', { class: 'flag' }, 'Pilot placeholder. These are demo numbers, not real results.'), h('h2', { translate: 'no' }, 'Meat & Co.'), h('p', { class: 'lead' }, 'A fresh meat shop with home delivery. The pilot measures how many price questions turn into confirmed cash on delivery orders.'), btn('Read the case study plan', '#/case-study', 'quiet')), h('dl', { class: 'pilot-numbers' }, PILOT.map(function (x) { return h('div', {}, h('dd', {}, x[0]), h('dt', {}, x[1])); }))); }
+  function industryCards() { return h('div', { class: 'ind-list' }, Object.keys(IND).map(function (k) { var x = IND[k]; return h('a', { class: 'ind', href: '#/industries/' + k }, art(k), h('span', { class: 'tile' }, icon(x.icon)), h('div', {}, h('p', { class: 'ind-name' }, x.label), h('h3', {}, x.outcome), h('p', {}, x.problem)), h('span', { class: 'ind-go' }, 'See how it works', icon('arrow'))); })); }
   var TRUST = [['spark', 'It says it is an AI', 'The chat always shows that an AI assistant answers. It never pretends to be a person or a customer.', 'ai-disclosure'], ['users', 'A person can step in', 'Complaints, refunds and unsure answers go to the team, with the full chat.', 'handover'], ['heart', 'No medical advice', 'Health questions in a clinic chat always go to a person.', 'medical'], ['shield', 'Each client is separate', 'The database itself keeps every workspace apart, and important changes are logged.', 'data']];
 
   // ---------- Pages ----------
   // The sections of the home page. Staff choose the order. Every second one has the soft background.
   var HOME = {
-      steps: function (c) { return section('' + c, head('Set up', 'Five steps to go live'), steps(), h('p', { class: 'center' }, btn('Start the demo purchase', '#/start', 'quiet'))); },
+      steps: function (c) { return section('' + c, head('Set up', 'Five steps to go live'), steps(), h('p', { class: 'center' }, btn('Create account', '#/signup', 'quiet'))); },
       industries: function (c) { return section('' + c, head('Industries', 'What each business gains'), industryCards()); },
       path: function (c) { return section('wide-only ' + c, head('From chat to money', 'One message, one clear path'), h('ol', { class: 'path' }, [['chat', 'A customer asks', 'On website chat or a connected social channel.'], ['spark', 'The agent answers', 'Only from the services, prices and rules of the business.'], ['calendar', 'It books or takes the order', 'Free times only. Prices only from the price list.'], ['receipt', 'The invoice is ready', 'Every order can make its own invoice.'], ['link', 'The records stay in one place', 'CRM, and the ERP or CRM the business already uses.']].map(function (x) { return h('li', {}, icon(x[0]), h('div', {}, h('b', {}, x[1]), h('p', {}, x[2]))); }))); },
-      pilot: function (c) { return section('' + c, pilot()); },
       pricing: function (c) { return section('short-plans ' + c, head('Pricing', 'Three plans, one counting rule'), plans(), rule(), h('p', { class: 'center' }, btn('Compare all plans', '#/pricing', 'quiet'))); },
       trust: function (c) { return section('wide-only ' + c, head('Trust', 'Safe by design'), h('div', { class: 'trust' }, TRUST.map(function (x) { return h('a', { href: '#/policies/' + x[3] }, icon(x[0]), h('b', {}, x[1]), h('p', {}, x[2])); }))); },
       contact: function (c) { return section('contact-band ' + c, h('div', { class: 'two' }, h('div', {}, head('Contact', 'Questions before starting?', 'Write to the team. Answers come by email.'), h('p', { class: 'narrow-only' }, btn('Contact us', '#/contact', 'quiet'))), h('div', { class: 'card wide-only' }, contactForm()))); }
   };
   A.route(/^\/$/, function () {
-    var chat = demoChat('clinic');
     page('#/', '', [
       h('section', { class: 'hero' }, h('div', { class: 'ribbon', 'aria-hidden': 'true' }), h('div', { class: 'wrap' }, h('div', { class: 'hero-text' }, h('p', { class: 'eyebrow' }, 'AI agent and CRM for local businesses'), h('h1', {}, 'Every customer message gets an answer.'), h('p', { class: 'lead' }, 'Climeam replies day and night, books appointments, takes orders, makes invoices and saves every lead in one dashboard.'),
-        h('div', { class: 'row' }, btn('Try Demo', '#/demo'), btn('See pricing', '#/pricing', 'quiet')), h('p', { class: 'small' }, 'Website chat works now. WhatsApp, Facebook and Instagram start after the business connects its own Meta account.')), h('div', { class: 'hero-demo' }, h('h2', { class: 'demo-title' }, 'Choose a business and write as a customer'), chat)))
+        h('div', { class: 'row' }, btn('Try Demo', '#/demo', 'narrow-only'), btn('See what it does', '#/product', 'quiet wide-only'), btn('See pricing', '#/pricing', 'quiet')), h('p', { class: 'small' }, 'Website chat works now. WhatsApp, Facebook and Instagram start after the business connects its own Meta account.')), h('div', { class: 'card hero-form wide-only' }, trialForm())))
     ].concat(C.shown(C.SITE_SECTIONS, A.siteNow().sections).map(function (x, i) { return HOME[x[0]](i % 2 ? 'tint' : ''); })));
   });
 
@@ -126,15 +106,16 @@
     ['Connections', 'link', [['HubSpot, Salesforce, Zoho, GoHighLevel, Odoo, ERPNext, SAP', 'account', 'Built and tested against stand-in servers. Each one starts with a key from the business.'], ['Custom API or webhook', 'account', ''], ['CSV import', 'works', ''], ['Lead finder and own API keys', 'planned', '']]],
     ['Billing', 'wallet', [['Credits, warnings and credit packs', 'works', ''], ['Billing emails', 'account', 'Needs an email service.'], ['Cards, PayPal and Payoneer', 'account', 'Needs a Stripe, PayPal or Payoneer account. Until then staff confirm payments by hand.']]]];
   A.route(/^\/product$/, function () {
-    page('#/product', 'Product', [section('page-top', h('p', { class: 'eyebrow' }, 'Product'), h('h1', {}, 'One agent, one inbox, one customer record'), h('p', { class: 'lead' }, 'The agent answers and books. The team sees every chat, every lead and every order in the Client Dashboard.'), h('div', { class: 'row' }, btn('Open the demo dashboard', '#/demo'), btn('Chat with a sample agent', '#/industries', 'quiet'))),
+    page('#/product', 'Product', [section('page-top', h('p', { class: 'eyebrow' }, 'Product'), h('h1', {}, 'One agent, one inbox, one customer record'), h('p', { class: 'lead' }, 'The agent answers and books. The team sees every chat, every lead and every order in the Client Dashboard.'), h('div', { class: 'row' }, btn('Try Demo', '#/demo'), btn('See the industries', '#/industries', 'quiet'))),
       section('tint', head('Status', 'What works now, and what needs an account'), h('p', { class: 'legend' }, Object.keys(STATE).map(function (k) { return A.badge(STATE[k][0], STATE[k][1]); })), h('div', { class: 'features' }, FEATURES.map(function (g) { return h('section', { class: 'card' }, h('h3', { class: 'feature-head' }, icon(g[1]), g[0]), h('ul', { class: 'feature-list' }, g[2].map(function (x) { return h('li', {}, h('div', {}, h('b', {}, x[0]), x[2] && h('p', {}, x[2])), A.badge(STATE[x[1]][0], STATE[x[1]][1])); }))); }))),
       section('', head('Set up', 'Five steps to go live'), steps())]);
   });
   A.route(/^\/industries(?:\/(\w+))?$/, function (k) {
-    if (!IND[k]) return page('#/industries', 'Industries', [section('page-top', h('p', { class: 'eyebrow' }, 'Industries'), h('h1', {}, 'Choose a business and meet its agent'), h('p', { class: 'lead' }, 'Each sample agent knows its own prices, hours and rules.')), section('tint', industryCards())]);
+    if (!IND[k]) return page('#/industries', 'Industries', [section('page-top', h('p', { class: 'eyebrow' }, 'Industries'), h('h1', {}, 'Made for the way your business works'), h('p', { class: 'lead' }, 'The agent knows only what you teach it: your prices, your hours and your rules.')), section('tint', industryCards())]);
     var x = IND[k];
-    page('#/industries', x.label, [section('page-top', h('p', { class: 'eyebrow' }, x.label), h('h1', {}, x.outcome), h('p', { class: 'lead' }, x.problem), h('ul', { class: 'ticks inline' }, x.does.map(function (d) { return h('li', {}, icon('check'), d); }))),
-      section('tint', demoChat(k, { changed: function (n) { win.history.replaceState(null, '', '#/industries/' + n); A.render(true); } }), k === 'clinic' && A.note('info', 'A clinic agent never gives medical advice. Write "I have tooth pain" to see what happens.'), h('div', { class: 'row center' }, btn('Open the full demo for this business', function () { win.DemoApi.start(k); A.openDemo(); }), btn('See pricing', '#/pricing', 'quiet')))]);
+    page('#/industries', x.label, [section('page-top', h('p', { class: 'eyebrow' }, x.label), h('h1', {}, x.outcome), h('p', { class: 'lead' }, x.problem)),
+      section('tint', h('div', { class: 'flow3' }, [['chat', 'Customers ask', x.asks], ['spark', 'The agent does', x.does], ['inbox', 'Your team gets', x.gets]].map(function (c) { return h('div', { class: 'card' }, h('span', { class: 'step-icon' }, icon(c[0])), h('h2', { class: 'card-title' }, c[1]), h('ul', { class: 'ticks' }, c[2].map(function (t) { return h('li', {}, icon(c[0] === 'chat' ? 'arrow' : 'check'), t); }))); })),
+        A.note('info', k === 'clinic' ? 'A clinic agent never gives medical advice. Health questions always go to a person.' : 'The agent answers only from the facts that you save. When it is not sure, it calls a person.'), h('div', { class: 'row center' }, btn('Try Demo', '#/demo'), btn('See pricing', '#/pricing', 'quiet')))]);
   });
   A.route(/^\/pricing$/, function () {
     var yes = function () { return h('span', { class: 'yes' }, icon('check'), h('span', { class: 'sr' }, 'Yes')); }, no = function () { return h('span', { class: 'no' }, h('span', { 'aria-hidden': 'true' }, '-'), h('span', { class: 'sr' }, 'No')); }, keys = ['starter', 'growth', 'pro'], planned = P.PLANNED_SERVICES;
@@ -143,18 +124,14 @@
     page('#/pricing', 'Pricing', [section('page-top', h('p', { class: 'eyebrow' }, 'Pricing'), h('h1', {}, 'Clear plans. No surprise in the count.'), h('p', { class: 'lead' }, 'Every plan starts with 14 free days. Website chat, booking and orders are open during the trial. Nothing is charged automatically.'), plans()),
       section('tint', rule(), h('div', { class: 'credits' }, [['bell', 'Warning at 80% and 100%', 'An email and a note in the dashboard come before the credits end.'], ['plus', I.t('Extra pack: {0} conversations for {1}', P.CREDIT_PACK.conversations, I.money(P.CREDIT_PACK.priceUsd, 'USD')), 'Packs last until the end of the current period.'], ['refresh', 'Auto top-up, if wanted', 'Off at the start. The business sets the largest number of packs per period.'], ['wallet', 'The WhatsApp wallet is separate', 'Meta charges some WhatsApp messages. That money sits in its own wallet and is never mixed with conversations.']].map(function (x) { return h('div', {}, icon(x[0]), h('b', {}, x[1]), h('p', {}, x[2])); })),
         h('p', { class: 'small' }, 'Meta sets the WhatsApp prices by country and message type. Current prices: ', h('a', { href: 'https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing', target: '_blank', rel: 'noopener' }, 'WhatsApp pricing by Meta'), '.')),
-      section('', head('Compare', 'All plans side by side'), h('table', { class: 'compare' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Feature')), keys.map(function (k) { return h('th', { scope: 'col' }, P.PLANS[k].name); }))), h('tbody', {}, rows.map(function (r) { return h('tr', {}, h('th', { scope: 'row' }, r[0]), r[1].map(function (c) { return h('td', {}, c); })); }))), h('p', { class: 'center' }, btn('Start the demo purchase', '#/start'), ' ', btn('Contact us', '#/contact', 'quiet')))]);
+      section('', head('Compare', 'All plans side by side'), h('table', { class: 'compare' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Feature')), keys.map(function (k) { return h('th', { scope: 'col' }, P.PLANS[k].name); }))), h('tbody', {}, rows.map(function (r) { return h('tr', {}, h('th', { scope: 'row' }, r[0]), r[1].map(function (c) { return h('td', {}, c); })); }))), h('p', { class: 'center' }, btn('Create account', '#/signup'), ' ', btn('Contact us', '#/contact', 'quiet')))]);
   });
   A.route(/^\/workspace$/, function () {
-    page('#/workspace', 'Workspace', [section('page-top', h('p', { class: 'eyebrow' }, 'Workspace'), h('h1', {}, 'The Client Dashboard'), h('p', { class: 'lead' }, 'One private workspace for each business. It shows only the data of that business.'), h('div', { class: 'row' }, btn('Open the demo dashboard', '#/demo'), btn('Sign in', '#/signin', 'quiet'))),
+    page('#/workspace', 'Workspace', [section('page-top', h('p', { class: 'eyebrow' }, 'Workspace'), h('h1', {}, 'The Client Dashboard'), h('p', { class: 'lead' }, 'One private workspace for each business. It shows only the data of that business.'), h('div', { class: 'row' }, btn('Try Demo', '#/demo'), btn('Sign in', '#/signin', 'quiet'))),
       section('tint', h('div', { class: 'rooms' }, [['inbox', 'Work', 'Inbox and live social replies, contacts, bookings, orders and invoices.'], ['spark', 'Set up', 'AI setup, channels, ERP and CRM connection, message tools.'], ['wallet', 'Plan and credits', 'Credits used, credit end date, WhatsApp wallet, invoices and plan.'], ['users', 'Team', 'Roles for owner, admin, agent and viewer. Two-step sign-in. Activity log.']].map(function (x) { return h('div', { class: 'card' }, icon(x[0]), h('h2', { class: 'card-title' }, x[1]), h('p', {}, x[2])); }))),
       section('', h('div', { class: 'two' }, h('div', {}, h('h2', {}, 'Who sees what?'), h('p', { class: 'lead' }, 'There are two dashboards. They never share one sign-in screen.')), h('div', {}, A.facts([['Client Dashboard', 'For each business. It opens from this site, after sign-in.'], ['Company Dashboard', 'Only for the Climeam team. It has its own private address and needs two-step sign-in.']]))))]);
   });
   A.route(/^\/contact$/, function () { page('', 'Contact us', [section('page-top', h('div', { class: 'two' }, h('div', {}, h('h1', {}, 'Contact us'), h('p', { class: 'lead' }, 'Tell the team about the business and the channels it uses.'), A.contactBox(A.siteNow())), h('div', { class: 'card' }, contactForm())))]); });
-  A.route(/^\/case-study$/, function () {
-    page('', 'Case study', [section('page-top', h('p', { class: 'eyebrow' }, 'Case study'), h('h1', {}, 'Meat & Co.: from price question to confirmed order'), A.note('warn', 'This is a placeholder for the first pilot. The numbers are demo numbers. Real numbers replace them when the pilot ends and Meat & Co. agrees.'), h('dl', { class: 'pilot-numbers wide' }, PILOT.map(function (x) { return h('div', {}, h('dd', {}, x[0]), h('dt', {}, x[1], ' ', A.badge('Demo number', 'warn'))); }))),
-      section('tint', h('div', { class: 'two' }, h('div', {}, h('h2', {}, 'The question'), h('p', {}, 'Most customers ask three things: the price per kg, the delivery charge and the delivery time. The answer is always the same, but a person has to type it each time.'), h('h2', {}, 'The setup'), h('p', {}, 'The agent knows the price list and the delivery rules. It takes the order, asks for name, phone and address, and waits for a clear YES before it saves a cash on delivery order.')), h('div', {}, h('h2', {}, 'How the pilot is measured'), A.facts([['Messages answered', 'AI replies in the inbox'], ['Orders captured', 'Orders with source "Website" or a social channel'], ['Time saved', 'AI replies times 1.5 minutes'], ['Repeat customers', 'Customers with two or more orders']]), btn('Chat with the sample shop', '#/industries/ecommerce'))))]);
-  });
 
   // ---------- Policies ----------
   var POLICY_LIST = ['privacy', 'terms', 'refund', 'data', 'ai-disclosure', 'handover', 'medical', 'whatsapp-opt-in'];
@@ -171,31 +148,14 @@
   A.route(/^\/policies(?:\/([\w-]+))?$/, function (k) {
     var p = POLICIES[k];
     if (!p) return page('', 'Trust and policies', [section('page-top', h('p', { class: 'eyebrow' }, 'Trust'), h('h1', {}, 'Trust and policies'), h('p', { class: 'lead' }, 'Short pages in plain words.'), h('div', { class: 'policy-list' }, POLICY_LIST.map(function (x) { return h('a', { href: '#/policies/' + x }, h('b', {}, POLICIES[x].title), h('span', {}, POLICIES[x].lead), icon('arrow')); })))]);
-    page('', p.title, [section('page-top', h('div', { class: 'policy' }, h('a', { class: 'back', href: '#/policies' }, icon('back'), 'All policies'), h('h1', {}, p.title), h('p', { class: 'lead' }, p.lead), A.note('warn', 'Draft of 29 December 2026. A lawyer must check this text before the public launch.'), p.parts.map(function (x) { return [h('h2', {}, x[0]), x[1].length > 1 ? h('ul', {}, x[1].map(function (y) { return h('li', {}, y); })) : h('p', {}, x[1][0])]; })))]);
+    page('', p.title, [section('page-top', h('div', { class: 'policy' }, h('a', { class: 'back', href: '#/policies' }, icon('back'), 'All policies'), h('h1', {}, p.title), h('p', { class: 'lead' }, p.lead), h('p', { class: 'small' }, 'Last changed on 30 December 2026.'), p.parts.map(function (x) { return [h('h2', {}, x[0]), x[1].length > 1 ? h('ul', {}, x[1].map(function (y) { return h('li', {}, y); })) : h('p', {}, x[1][0])]; })))]);
   });
 
-  // ---------- Demo purchase: the five setup steps with sample data ----------
-  var buy = { plan: 'growth', industry: 'clinic', step: 0 };
-  A.route(/^\/start(?:\/(starter|growth|pro))?$/, function (plan) {
-    if (plan) { buy.plan = plan; buy.step = 1; win.history.replaceState(null, '', '#/start'); }
-    var body = h('div', { class: 'start-body' }), top = h('div', {});
-    function next(n) { buy.step = n; draw(); win.scrollTo(0, 0); }
-    function nav(label, n) { return h('div', { class: 'row between' }, buy.step ? btn('Back', function () { next(buy.step - 1); }, 'quiet') : h('span'), btn(label, function () { next(n); })); }
-    function draw() {
-      var p = P.PLANS[buy.plan], x = IND[buy.industry]; top.replaceChildren(steps(buy.step));
-      var views = [
-        function () { return [h('h2', {}, 'Choose a plan'), h('div', { class: 'plans' }, ['starter', 'growth', 'pro'].map(function (k) { return planCard(k, btn('Choose ' + P.PLANS[k].name, function () { buy.plan = k; next(1); }, k === buy.plan ? '' : 'quiet')); }))]; },
-        function () { return [h('h2', {}, 'Teach the AI'), h('p', {}, 'Pick a business type. The demo fills in sample services, prices and questions.'), h('div', { class: 'chips' }, Object.keys(IND).map(function (k) { return h('button', { type: 'button', class: 'chip' + (k === buy.industry ? ' on' : ''), 'aria-pressed': String(k === buy.industry), onclick: function () { buy.industry = k; draw(); } }, icon(IND[k].icon), IND[k].label); })), h('div', { class: 'two' }, h('div', { class: 'card' }, h('h3', { class: 'card-title' }, 'Services and prices'), A.facts(x.products.map(function (y) { return [A.own(y.name), AG.money(y.price, x.currency) + (y.unit ? ' / ' + y.unit : '')]; }))), h('div', { class: 'card' }, h('h3', { class: 'card-title' }, 'Order summary'), A.facts([['Plan', p.name], ['Price per month', I.money(p.priceUsdMonthly, 'USD')], ['Conversations per month', I.number(p.conversationsPerMonth)], ['Due today', I.money(0, 'USD')]]), A.note('info', 'Demo purchase. No card is asked and nothing is charged.'))), nav('Next: connect channels', 2)]; },
-        function () { return [h('h2', {}, 'Connect channels'), h('div', { class: 'channel-pick' }, [['chat', 'Website chat', 'Ready in this demo.', 'Works now', 'good'], ['phone', 'WhatsApp', 'Needs a Meta business account.', 'Not connected', ''], ['globe', 'Facebook', 'Needs a Facebook page.', 'Not connected', ''], ['heart', 'Instagram', 'Needs a professional account.', 'Not connected', '']].map(function (c) { return h('div', { class: 'card' }, icon(c[0]), h('div', {}, h('b', {}, c[1]), h('p', {}, c[2])), A.badge(c[3], c[4])); })), nav('Next: test the agent', 3)]; },
-        function () { return [h('h2', {}, 'Test the agent'), h('p', {}, 'Write as a customer. Try a price question, then book or order.'), demoChat(buy.industry), nav('Next: go live', 4)]; },
-        function () { return [h('div', { class: 'done-box' }, h('img', { src: '/brand/icon-glow.svg', alt: '', width: 72, height: 72 }), h('h2', {}, 'The demo workspace is ready'), h('p', { class: 'lead' }, 'It holds sample chats, contacts and orders for this business type.'), h('div', { class: 'row center' }, btn('Open the demo dashboard', function () { win.DemoApi.start(buy.industry); return win.DemoApi('POST', '/api/billing/plan', { planKey: buy.plan }).then(function (r) { return win.DemoApi('POST', '/demo/pay', { invoiceId: r.invoice.id }); }).then(function () { buy.step = 0; A.openDemo(); }); }), btn('Create a real account', '#/signup/' + buy.plan, 'quiet')), h('p', { class: 'small' }, 'A real account starts with 14 free days.'))]; }];
-      body.replaceChildren.apply(body, views[buy.step]().flat(2));
-    }
-    draw(); page('', 'Demo purchase', [section('page-top', h('p', { class: 'eyebrow' }, 'Demo purchase'), h('h1', {}, 'From plan to live agent'), top, body)]);
+  // ---------- Try Demo ----------
+  var TRY = [['edit', 'Fill in the form', 'Your name, your business and your email.'], ['mail', 'Open the email', 'It has your email address and a temporary password.'], ['key', 'Sign in', 'Choose your own password. Then the dashboard is yours for 14 days.']];
+  A.route(/^\/demo$/, function () {
+    page('#/demo', 'Try Demo', [section('page-top', h('div', { class: 'two try' }, h('div', {}, h('p', { class: 'eyebrow' }, 'Try Demo'), h('h1', {}, 'Your own dashboard, in a few minutes'), h('p', { class: 'lead' }, 'You get a real workspace for your business. Teach the agent your prices, test it, and put the chat on your website.'), h('div', { class: 'try-steps wide-only' }, steps(TRY))), h('div', { class: 'card' }, trialForm())))]);
   });
-  A.route(/^\/demo$/, function () { A.openDemo(); });
-  A.openDemo = function () { A.demo = true; try { win.sessionStorage.setItem('climeam.mode', 'demo'); } catch (e) { /* private window */ } win.location.replace('#/app/home'); if (win.location.hash === '#/app/home') A.render(); };
-  A.closeDemo = function (to) { A.demo = false; try { win.sessionStorage.removeItem('climeam.mode'); } catch (e) { /* private window */ } A.go(to || '#/'); };
   A.notFound = function () { page('', 'Page not found', [section('page-top', h('h1', {}, 'This page does not exist'), h('p', { class: 'lead' }, 'The link may be old.'), btn('Go to the home page', '#/'))]); };
-  A.demoChat = demoChat; A.logo = logo; A.sitePage = page; A.section = section;
+  A.logo = logo; A.sitePage = page; A.section = section;
 })(window);
