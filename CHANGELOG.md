@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1 - 2026-12-30
+- Fix My dashboard/Home landing on Settings for admin account with no client workspace: goes to Admin dashboard
+- Workspace header name fallback, never '-'
+- Footer: Client sign in + Admin sign in links
+- Fresh visit renders within 900ms instead of blocking on Loading
+
 ## v0.6.0 - 2026-12-30
 - Try Demo trial form: real 14-day trial account, temporary password, first-password change (email sending not connected, emailed:false honest)
 - Migration 008 trial access applied to Supabase

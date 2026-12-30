@@ -15,9 +15,8 @@
   var link = /^#link=([\w-]{20,200})$/.exec(win.location.hash);
   if (link) history.replaceState(null, '', win.location.pathname); // the one-time token leaves the address bar and the history
   if (/^#\/c\//.test(win.location.hash)) return A.render();
-  Promise.all([A.refresh(), A.loadSite()]).then(function () {
-    if (link) return A.useLink(link[1]);
-    if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|app)/ : /^#\/(company|account|signin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin');
-    A.render();
-  });
+  var ready = Promise.all([A.refresh(), A.loadSite()]), shown = false;
+  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|app)/ : /^#\/(company|account|signin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin'); A.render(); }
+  ready.then(function () { if (!shown) show(); else if (!win.ADMIN_PAGE && !link) A.render(true); });
+  setTimeout(show, 900); // never leave a fresh visit on Loading while the API wakes up
 })(window);

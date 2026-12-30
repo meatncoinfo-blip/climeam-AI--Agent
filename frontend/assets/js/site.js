@@ -9,7 +9,7 @@
   // ---------- Header, footer and phone menu ----------
   A.frame = function (now) {
     var v = A.siteNow(), MENU = menuNow(v); A.wear('site', v);
-    var signed = A.me.signedIn, account = signed ? ['#/app', 'My dashboard'] : ['#/signin', 'Sign in'];
+    var signed = A.me.signedIn, isAdmin = signed && A.me.user && A.me.user.isCompanyAdmin, hasWs = signed && (A.me.workspaceId || (A.me.workspaces && A.me.workspaces.length)), account = !signed ? ['#/signin', 'Sign in'] : isAdmin && !hasWs ? ['/admin#/company/overview', 'Admin dashboard'] : ['#/app/home', 'My dashboard'];
     function link(x) { return h('a', { href: x[0], 'aria-current': x[0] === now ? 'page' : null }, x[1]); }
     doc.body.className = 'site';
     doc.getElementById('top').replaceChildren(A.notice(v.notice, 'site-notice') || '', h('header', { class: 'site-head' }, h('div', { class: 'wrap head-row' }, h('a', { class: 'brand', href: '#/', 'aria-label': 'Climeam, home page' }, logo(), logo(true)),
@@ -22,7 +22,7 @@
     function on(x) { return !/^#\/(product|industries|pricing)$/.test(x[0]) || menu.some(function (m) { return m[0] === x[0]; }); }
     function col(title, list) { return h('div', {}, h('h2', {}, title), list.map(function (x) { return h('a', { href: x[0] }, x[1]); })); }
     return h('footer', { class: 'site-foot' }, h('div', { class: 'wrap foot-grid' }, h('div', {}, logo(true), h('p', {}, 'Reach that performs.'), h('p', { class: 'small' }, 'AI agent and CRM for local businesses.'), A.contactBox(v)),
-      col('Product', [['#/product', 'What it does'], ['#/industries', 'Industries'], ['#/pricing', 'Pricing'], ['#/demo', 'Try Demo']].filter(on)), col('Trust and policies', POLICY_LIST.map(function (k) { return ['#/policies/' + k, POLICIES[k].title]; })), col('Contact', [['#/contact', 'Contact us'], ['#/signin', 'Sign in'], ['#/signup', 'Create account'], ['#/app/settings/language', 'Language']])));
+      col('Product', [['#/product', 'What it does'], ['#/industries', 'Industries'], ['#/pricing', 'Pricing'], ['#/demo', 'Try Demo']].filter(on)), col('Trust and policies', POLICY_LIST.map(function (k) { return ['#/policies/' + k, POLICIES[k].title]; })), col('Contact', [['#/contact', 'Contact us'], ['#/signin', 'Client sign in'], ['/admin#/signin', 'Admin sign in'], ['#/signup', 'Create account'], ['#/app/settings/language', 'Language']])));
   }
   function page(now, title, nodes) { A.frame(now); A.show(title, nodes, 'site-main'); }
   function section(cls, nodes) { return h('section', { class: 'band ' + (cls || '') }, h('div', { class: 'wrap' }, [].slice.call(arguments, 1))); }

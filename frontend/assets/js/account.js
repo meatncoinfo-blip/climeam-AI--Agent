@@ -17,7 +17,7 @@
   }
   function saved(ok) { A.toast(ok ? 'Saved to your account.' : 'Saved on this device only.'); }
   function enter() {
-    return A.refresh().then(function () { if (win.ADMIN_PAGE) return A.go('#/company'); A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+    return A.refresh().then(function () { if (win.ADMIN_PAGE) return A.go('#/company'); if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
 

@@ -21,7 +21,7 @@
   function shell(now, title, nodes) {
     var look = A.clientNow(view), menu = NAV.map(function (g) { var keys = C.shown(C.CLIENT_MENU, look.menu).map(function (x) { return x[0]; }); return [g[0], g[1].filter(function (x) { return keys.indexOf(x[0]) > -1; }).sort(function (a, b) { return keys.indexOf(a[0]) - keys.indexOf(b[0]); })]; }).filter(function (g) { return g[1].length; }), inMenu = function (x) { return menu.some(function (g) { return g[1].some(function (y) { return y[0] === x[0]; }); }); };
     A.wear('client', look); doc.body.className = 'app'; clearInterval(poll); poll = null;
-    var name = view ? view.workspace.businessName : '', used = view ? view.credits.percentUsed : 0;
+    var ws0 = (A.me.workspaces || []).filter(function (w) { return w.id === A.me.workspaceId; })[0] || (A.me.workspaces || [])[0], name = (view && view.workspace.businessName) || (ws0 && ws0.name) || (A.me.user && (A.me.user.name || A.me.user.email)) || 'My workspace', used = view ? view.credits.percentUsed : 0;
     function item(x) { return h('a', { href: '#/app/' + x[0], 'aria-current': x[0] === now ? 'page' : null }, icon(x[2]), h('span', {}, x[1]), x[0] === 'inbox' ? h('i', { class: 'nav-count', hidden: true }) : null, x[3] && !has(x[3]) ? h('span', { class: 'locked', title: 'Not in the current plan' }, icon('key')) : null); }
     doc.getElementById('top').replaceChildren.apply(doc.getElementById('top'), [
       A.me.visit && h('div', { class: 'visit-bar' }, h('span', {}, h('b', {}, 'Staff visit.'), ' ', I.t('It ends at {0}. The business can see each change.', I.date(A.me.visit.until, { hour: 'numeric', minute: '2-digit' }))), mini('End visit', A.endVisit)),
@@ -43,6 +43,7 @@
     // Appearance and language also work without an account.
     if (!A.me.signedIn) { if (name === 'settings') return A.sitePage('', 'Settings', [A.section('page-top', A.settings(sub || 'appearance'))]); return A.go('#/signin'); }
     if (win.ADMIN_PAGE && !A.me.visit && !(A.editing && A.editing.live)) return A.go('#/company');
+    if (!A.me.workspaceId && A.me.user && A.me.user.isCompanyAdmin && !A.me.visit) { win.location.href = '/admin#/company/overview'; return; }
     if (!A.me.workspaceId && name !== 'settings') return A.go('#/app/settings');
     if (!SCREENS[name]) return A.notFound();
     var need = A.me.workspaceId ? get('/api/client/workspaces/' + A.me.workspaceId + '/dashboard') : Promise.resolve(null), hash = win.location.hash;
