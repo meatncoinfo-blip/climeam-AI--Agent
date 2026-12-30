@@ -1,3 +1,6 @@
+## 0.6.4
+- Fix Channels widget response shape and Reports numeric data.
+
 # Changelog
 
 ## 0.6.3

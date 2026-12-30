@@ -282,7 +282,7 @@ Deno.serve(async (req) => {
       if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
       let db = "not_connected", tables = null, dbError = null;
       if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
-      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.2-pilot-edge-billing", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.4-pilot-edge-channels-reports", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
       if(db==="connected") healthCache={at:Date.now(),data:out};
       return json(req,out,db==="connected"?200:503);
     }
@@ -477,11 +477,12 @@ Deno.serve(async (req) => {
         const [agent] = await t`select agent_name as name,tone,greeting,about,address,phone,delivery_info as "deliveryInfo",delivery_fee::float8 as "deliveryFee",free_delivery_over::float8 as "freeDeliveryOver",payment_info as "paymentInfo",extra_rules as "extraRules",handover_rule as "handoverRule",hours,health_rules as "healthRules",slot_minutes as "slotMinutes",slot_capacity as "slotCapacity",ai_model as model,ai_monthly_limit_usd::float8 as "monthlyLimitUsd",use_own_key as "useOwnKey" from agent_profiles where workspace_id=${wid}`;
         const products = await t`select id,name,description,price::float8 as price,currency,stock_status as "stockStatus",kind,duration_minutes as "durationMinutes",unit,active from products_services where workspace_id=${wid} order by name limit 200`;
         const faqs = await t`select id,question as q,answer as a,question,answer from faqs where workspace_id=${wid} order by created_at limit 200`;
-        const [widget] = await t`select public_key as "publicKey",enabled,colour from chat_widgets where workspace_id=${wid} limit 1`;
+        const [widgetRow] = await t`select public_key as "publicKey",enabled,colour,allowed_origins as "allowedOrigins",title from chat_widgets where workspace_id=${wid} limit 1`;
+        const widget = widgetRow ? { key: widgetRow.publicKey, publicKey: widgetRow.publicKey, enabled: Boolean(widgetRow.enabled), colour: widgetRow.colour || "#2860F5", allowedOrigins: Array.isArray(widgetRow.allowedOrigins) ? widgetRow.allowedOrigins : [], title: widgetRow.title || ("Chat with " + v.workspace.businessName) } : { key: v.workspace.subdomain, publicKey: v.workspace.subdomain, enabled: true, colour: "#2860F5", allowedOrigins: [], title: "Chat with " + v.workspace.businessName };
         const marks = await t`select item,done from onboarding_marks where workspace_id=${wid}`;
         const markMap = Object.fromEntries(marks.map((m) => [m.item, m.done]));
         const items = ["services", "prices", "faq", "logo", "brand_colour", "team_email", "channel_access", "payment_courier"];
-        return { ...v, agent: { name: v.workspace.businessName, timezone: v.workspace.timezone, currency: v.workspace.currency, ...(agent || {}), products, faqs }, widget: widget || { publicKey: v.workspace.subdomain, enabled: true, colour: null }, appUrl: "https://climeamai.meatnco.com", ai: { model: GEMINI_MODEL, limitUsd: agent?.monthlyLimitUsd || 10, spentUsd: v.aiCost || 0, inputTokens: 0, outputTokens: 0, calls: 0, useOwnKey: false, ownKeyHint: null, connected: Boolean(GEMINI_API_KEY), provider: GEMINI_API_KEY ? "gemini" : null, models: [{ key: GEMINI_MODEL, name: "Gemini 3.1 Flash-Lite" }] }, onboarding: items.map((item) => ({ item, done: markMap[item] || (item === "services" && products.length > 0) || (item === "faq" && faqs.length > 0), auto: ["services", "prices", "faq"].includes(item) })) };
+        return { ...v, agent: { name: v.workspace.businessName, timezone: v.workspace.timezone, currency: v.workspace.currency, ...(agent || {}), products, faqs }, widget, appUrl: "https://climeamai.meatnco.com", ai: { model: GEMINI_MODEL, limitUsd: agent?.monthlyLimitUsd || 10, spentUsd: v.aiCost || 0, inputTokens: 0, outputTokens: 0, calls: 0, useOwnKey: false, ownKeyHint: null, connected: Boolean(GEMINI_API_KEY), provider: GEMINI_API_KEY ? "gemini" : null, models: [{ key: GEMINI_MODEL, name: "Gemini 3.1 Flash-Lite" }] }, onboarding: items.map((item) => ({ item, done: markMap[item] || (item === "services" && products.length > 0) || (item === "faq" && faqs.length > 0), auto: ["services", "prices", "faq"].includes(item) })) };
       });
       if (!out) err(404, "not_found", "Workspace not found.");
       return json(req, out); }
@@ -952,7 +953,7 @@ Deno.serve(async (req) => {
       return json(req, { invoices });
     }
 
-    // ---- All remaining client routes (0.6.3): no pilot 501 for frontend calls ----
+    // ---- All remaining client routes (0.6.4-pilot-edge-channels-reports): no pilot 501 for frontend calls ----
     const UUID = /^[0-9a-f-]{36}$/i;
     const wsScope = () => ({ companyAdmin: ctx.user?.isCompanyAdmin, workspaceId: ctx.workspaceId, userId: ctx.user?.id });
     const needWs = (write=false) => { requireWorkspace(ctx, write); return ctx.workspaceId; };
@@ -1361,7 +1362,7 @@ Deno.serve(async (req) => {
         const channels=await t`select initcap(channel) as channel,count(*)::int as chats,coalesce(sum(ai_replies_count),0)::int as "aiReplies" from conversations where workspace_id=${wid} group by channel`;
         const stages=await t`select stage,count(*)::int as n from contacts where workspace_id=${wid} group by stage`;
         const [tot]=await t`select (select count(*)::int from contacts where workspace_id=${wid}) as leads,(select count(*)::int from bookings where workspace_id=${wid}) as bookings,(select count(*)::int from orders where workspace_id=${wid} and status<>'cancelled') as orders,coalesce((select sum(total) from orders where workspace_id=${wid} and status<>'cancelled'),0)::float8 as "orderValue",(select count(*)::int from conversations where workspace_id=${wid} and human_reason is not null) as "toPeople",(select count(*)::int from (select contact_id from orders where workspace_id=${wid} and contact_id is not null group by contact_id having count(*)>1) x) as "repeatCustomers"`;
-        return {rule:"1 conversation = same customer, same channel, 24 hours, up to 10 AI replies.",days:days.map(d=>({day:String(d.day).slice(0,10),received:d.received,ai:d.ai})),channels,stages,totals:tot};});
+        return {rule:"1 conversation = same customer, same channel, 24 hours, up to 10 AI replies.",days:days.map(d=>({day:String(d.day).slice(0,10),received:Number(d.received||0),ai:Number(d.ai||0)})),channels:channels.map(c=>({channel:c.channel||"Website",chats:Number(c.chats||0),aiReplies:Number(c.aiReplies||0)})),stages:stages.map(x=>({stage:x.stage,n:Number(x.n||0)})),totals:{leads:Number(tot.leads||0),bookings:Number(tot.bookings||0),orders:Number(tot.orders||0),orderValue:Number(tot.orderValue||0),toPeople:Number(tot.toPeople||0),repeatCustomers:Number(tot.repeatCustomers||0)}};});
       return json(req,out);
     }
     // ERP
