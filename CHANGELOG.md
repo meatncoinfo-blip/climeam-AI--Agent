@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.2 - 2026-12-30
+- Fix Client Billing and credits: GET /api/billing credits/plan/invoices/profile connected
+- Plan order, credit pack order, cancel/resume, billing profile save, Payoneer report, invoice download
+- Online card/PayPal checkout honest not connected until payment provider connected
+
 ## v0.6.1 - 2026-12-30
 - Fix My dashboard/Home landing on Settings for admin account with no client workspace: goes to Admin dashboard
 - Workspace header name fallback, never '-'

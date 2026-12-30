@@ -282,7 +282,7 @@ Deno.serve(async (req) => {
       if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
       let db = "not_connected", tables = null, dbError = null;
       if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
-      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.0-pilot-edge", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.2-pilot-edge-billing", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
       if(db==="connected") healthCache={at:Date.now(),data:out};
       return json(req,out,db==="connected"?200:503);
     }
@@ -826,6 +826,115 @@ Deno.serve(async (req) => {
         from customer_invoices where workspace_id=${ctx.workspaceId} order by created_at desc, id limit ${limit} offset ${offset}`);
       return json(req, { invoices });
     }
+
+    // ---- Client Billing and credits (credits / plan / invoices / profile) ----
+    const billingRoute = path === "/api/billing" || path.startsWith("/api/billing/");
+    if (billingRoute && path !== "/api/billing/email-settings") {
+      requireWorkspace(ctx);
+      if (!["owner", "admin"].includes(ctx.role)) err(403, "not_allowed", "Only an owner or admin can open Billing.");
+      const scope = { workspaceId: ctx.workspaceId, userId: ctx.user.id };
+      const PACK = { key: "pack500", conversations: 500, priceUsd: 19 };
+      const invShape = (i) => ({ id: i.id, number: i.number || ("INV-" + String(i.id).slice(0, 8)), kind: i.kind || "subscription", planKey: i.plan_key || null, items: Array.isArray(i.lines) && i.lines.length ? i.lines : [{ name: i.kind === "credit_pack" ? "Credit pack" : "Climeam plan", quantity: 1, unitPrice: Number(i.subtotal ?? i.amount), total: Number(i.subtotal ?? i.amount) }], subtotal: Number(i.subtotal ?? i.amount), discount: Number(i.discount || 0), taxLabel: i.tax_label || "VAT", taxRate: Number(i.tax_rate || 0), taxAmount: Number(i.tax_amount || 0), total: Number(i.amount), amount: Number(i.amount), currency: i.currency || "USD", status: i.status, issuedAt: i.issued_at, dueDate: i.due_at, dueAt: i.due_at, paidAt: i.paid_at, note: i.note || "", createdAt: i.created_at });
+      async function billingData(t) {
+        const v = await workspaceView(t, ctx.workspaceId);
+        if (!v) err(404, "workspace_not_found", "Workspace not found.");
+        await t`insert into billing_profiles(workspace_id,company_name,billing_email) values (${ctx.workspaceId},${v.workspace.businessName},${ctx.user.email}) on conflict(workspace_id) do nothing`;
+        const [prof] = await t`select bp.company_name,bp.billing_email,bp.address,bp.tax_id,bp.payment_method_status,bp.auto_billing,bp.auto_top_up,bp.top_up_max_packs,bp.coupon_code,c.percent_off from billing_profiles bp left join coupons c on c.code=bp.coupon_code and c.active where bp.workspace_id=${ctx.workspaceId}`;
+        const invoices = await t`select * from invoices where workspace_id=${ctx.workspaceId} order by created_at desc limit 100`;
+        const wallet = await t`select type,amount_usd::float8 as amount,reference,created_at as at from wallet_transactions where workspace_id=${ctx.workspaceId} order by created_at desc limit 50`;
+        const emails = await t`select kind,to_email as to,subject,status,created_at as at from emails where workspace_id=${ctx.workspaceId} and sender='climeam' order by created_at desc limit 50`;
+        const settings = await t`select key,value from platform_settings where key in ('billing','payoneer')`;
+        const map = {}; settings.forEach((r) => map[r.key] = r.value);
+        const attempts = await t`select invoice_id,status from payment_attempts where workspace_id=${ctx.workspaceId} and provider='payoneer' order by created_at desc`;
+        const started = {}; attempts.forEach((a) => { if (!started[a.invoice_id]) started[a.invoice_id] = a.status; });
+        const [usage] = await t`select period_start,daily_average::float8 as daily_average from usage_ledger where workspace_id=${ctx.workspaceId} order by period_start desc limit 1`;
+        const days = usage?.period_start ? Math.max(1, (Date.now() - new Date(usage.period_start)) / 86400000) : 1;
+        const daily = Number(usage?.daily_average) || Math.round(v.credits.used / days * 10) / 10;
+        const left = daily > 0 ? Math.floor(v.credits.remaining / daily) : null;
+        v.credits = { ...v.credits, dailyAverage: daily, estimatedDaysLeft: left, estimatedFinishDate: left === null || !v.credits.remaining ? null : new Date(Date.now() + left * 86400000).toISOString(), pack: PACK };
+        const payoneer = map.payoneer || { on: false, link: "" };
+        const profile = { companyName: prof?.company_name || v.workspace.businessName, billingEmail: prof?.billing_email || ctx.user.email, sendTo: prof?.billing_email || ctx.user.email, address: prof?.address || "", taxId: prof?.tax_id || "", paymentMethodStatus: prof?.payment_method_status || "none", autoBilling: prof?.auto_billing !== false, autoTopUp: Boolean(prof?.auto_top_up), topUpMaxPacks: prof?.top_up_max_packs || 1, coupon: prof?.coupon_code ? { code: prof.coupon_code, percentOff: Number(prof.percent_off || 0) } : null };
+        return { ...v, gateway: false, methods: payoneer.on ? ["payoneer"] : [], started, payoneerLink: payoneer.link || "", testMode: false, emailConnected: Boolean(Deno.env.get("EMAIL_PROVIDER_API_KEY")), currency: map.billing?.currency || "USD", taxLabel: map.billing?.taxLabel || "VAT", taxRate: Number(map.billing?.taxRate || 0), profile, invoices: invoices.map(invShape), wallet, emails };
+      }
+      if (path === "/api/billing" && method === "GET") return json(req, await tx(scope, billingData));
+      if (path === "/api/billing/profile" && method === "PUT") {
+        const companyName = text(body.companyName ?? "", 0, 160, "companyName");
+        const billingEmail = body.billingEmail ? emailOf(body.billingEmail) : "";
+        const address = optText(body.address, 500) || "", taxId = optText(body.taxId, 100) || "";
+        const topUpMaxPacks = Math.min(20, Math.max(1, Math.round(Number(body.topUpMaxPacks) || 1)));
+        const out = await tx(scope, async (t) => {
+          await t`insert into billing_profiles(workspace_id) values (${ctx.workspaceId}) on conflict(workspace_id) do nothing`;
+          if ("autoTopUp" in body) await t`update billing_profiles set company_name=${companyName},billing_email=${billingEmail},address=${address},tax_id=${taxId},top_up_max_packs=${topUpMaxPacks},auto_top_up=${Boolean(body.autoTopUp)},updated_at=now() where workspace_id=${ctx.workspaceId}`;
+          else await t`update billing_profiles set company_name=${companyName},billing_email=${billingEmail},address=${address},tax_id=${taxId},top_up_max_packs=${topUpMaxPacks},updated_at=now() where workspace_id=${ctx.workspaceId}`;
+          await audit(t, ctx, "billing_profile_changed", ctx.workspaceId, { autoTopUp: body.autoTopUp ?? null });
+          return billingData(t);
+        });
+        return json(req, { ok: true, profile: out.profile });
+      }
+      async function makeInvoice(t, kind, name, unitPrice, quantity, planKey) {
+        const [prof] = await t`select bp.*,c.percent_off from billing_profiles bp left join coupons c on c.code=bp.coupon_code and c.active where bp.workspace_id=${ctx.workspaceId}`;
+        const [set] = await t`select value from platform_settings where key='billing'`;
+        const cfg = set?.value || {}, subtotal = Math.round(unitPrice * quantity * 100) / 100;
+        const discount = Math.round(subtotal * Number(prof?.percent_off || 0)) / 100;
+        const taxRate = Number(cfg.taxRate || 0), taxAmount = Math.round((subtotal - discount) * taxRate) / 100;
+        const amount = Math.round((subtotal - discount + taxAmount) * 100) / 100;
+        const [seq] = await t`select nextval('platform_invoice_number')::int as n`;
+        const number = "CLM-" + seq.n;
+        const lines = [{ name, quantity, unitPrice, total: subtotal }];
+        const [inv] = await t`insert into invoices(workspace_id,number,kind,plan_key,lines,subtotal,discount,tax_label,tax_rate,tax_amount,amount,currency,status,issued_at,due_at,period_start,period_end,note,bill_to)
+          values (${ctx.workspaceId},${number},${kind},${planKey},${JSON.stringify(lines)}::jsonb,${subtotal},${discount},${cfg.taxLabel || "VAT"},${taxRate},${taxAmount},${amount},${cfg.currency || "USD"},'open',now(),now()+interval '7 days',now(),now()+interval '30 days',${kind === "credit_pack" ? quantity * PACK.conversations + " conversations" : name},${JSON.stringify({ companyName: prof?.company_name || "", email: prof?.billing_email || ctx.user.email, address: prof?.address || "", taxId: prof?.tax_id || "" })}::jsonb) returning *`;
+        await t`insert into emails(workspace_id,sender,kind,to_email,subject,html,body_text,status,error) values (${ctx.workspaceId},'climeam','invoice',${prof?.billing_email || ctx.user.email},${"Invoice " + number + " from Climeam"},'',${"Invoice " + number + " for " + amount + " " + (cfg.currency || "USD") + " is ready."},${Deno.env.get("EMAIL_PROVIDER_API_KEY") ? "queued" : "not_connected"},${Deno.env.get("EMAIL_PROVIDER_API_KEY") ? null : "Email service not connected"})`;
+        await audit(t, ctx, kind === "credit_pack" ? "credit_pack_ordered" : "plan_ordered", ctx.workspaceId, { invoiceId: inv.id, number, amount });
+        return invShape(inv);
+      }
+      if (path === "/api/billing/plan" && method === "POST") {
+        const planKey = String(body.planKey || "");
+        if (!PLANS[planKey]) err(400, "invalid_input", "Choose a plan.", { planKey: "Choose a plan." });
+        const invoice = await tx(scope, async (t) => { const [p] = await t`select name,price_usd_monthly::float8 as price from plans where key=${planKey}`; return makeInvoice(t, "subscription", p.name + " plan, 1 month", p.price, 1, planKey); });
+        return json(req, { ok: true, invoice, gateway: false, message: "Invoice created. The plan starts when payment is confirmed by Climeam." });
+      }
+      if (path === "/api/billing/pack" && method === "POST") {
+        const packs = Math.round(Number(body.packs));
+        if (!Number.isInteger(packs) || packs < 1 || packs > 20) err(400, "invalid_input", "Choose 1 to 20 packs.", { packs: "Choose 1 to 20 packs." });
+        const invoice = await tx(scope, (t) => makeInvoice(t, "credit_pack", "Credit pack, " + PACK.conversations * packs + " conversations", PACK.priceUsd, packs, null));
+        return json(req, { ok: true, invoice, gateway: false, message: "Invoice created. Credits start when payment is confirmed by Climeam." });
+      }
+      if ((path === "/api/billing/cancel" || path === "/api/billing/resume") && method === "POST") {
+        const cancel = path.endsWith("cancel");
+        const out = await tx(scope, async (t) => {
+          const [sub] = await t`select id,current_period_end from subscriptions where workspace_id=${ctx.workspaceId} order by created_at desc limit 1`;
+          if (!sub) err(404, "subscription_not_found", "No subscription found.");
+          await t`update subscriptions set cancel_at_period_end=${cancel},updated_at=now() where id=${sub.id}`;
+          await audit(t, ctx, cancel ? "plan_cancelled" : "plan_resumed", ctx.workspaceId, {});
+          return { ok: true, cancelAtPeriodEnd: cancel, endsAt: sub.current_period_end };
+        });
+        return json(req, out);
+      }
+      if (path === "/api/billing/checkout" && method === "POST") return json(req, { error: "not_connected", message: "Online card/PayPal payment is not connected yet. Climeam confirms payment by hand. Write to support for payment details." }, 501);
+      if (path === "/api/billing/payoneer" && method === "POST") {
+        const invoiceId = String(body.invoiceId || "");
+        if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) err(400, "invalid_input", "Invoice not found.");
+        const out = await tx(scope, async (t) => {
+          const [inv] = await t`select id,status from invoices where id=${invoiceId} and workspace_id=${ctx.workspaceId}`;
+          if (!inv) err(404, "invoice_not_found", "Invoice not found.");
+          if (inv.status !== "open") err(409, "invoice_closed", "This invoice is closed.");
+          const reference = optText(body.reference, 100);
+          const [a] = await t`insert into payment_attempts(workspace_id,invoice_id,provider,provider_id,status) values (${ctx.workspaceId},${invoiceId},'payoneer',${reference},${reference ? "reported" : "requested"}) returning id,status`;
+          await audit(t, ctx, reference ? "payoneer_reported" : "payoneer_requested", ctx.workspaceId, { invoiceId });
+          return { ok: true, status: a.status, message: "Thank you. The team checks it." };
+        });
+        return json(req, out);
+      }
+      const pdfMatch = path.match(/^\/api\/billing\/invoices\/([0-9a-f-]{36})\/pdf$/i);
+      if (pdfMatch && method === "GET") {
+        const inv = await tx(scope, async (t) => { const [i] = await t`select * from invoices where id=${pdfMatch[1]} and workspace_id=${ctx.workspaceId}`; return i ? invShape(i) : null; });
+        if (!inv) err(404, "invoice_not_found", "Invoice not found.");
+        const esc = (x) => String(x ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        const html = `<!doctype html><title>${esc(inv.number)}</title><style>body{font-family:Arial,sans-serif;margin:40px;color:#101A22}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:10px;text-align:left}.r{text-align:right}</style><h1>Climeam Billing</h1><h2>Invoice ${esc(inv.number)}</h2><p>Status: ${esc(inv.status)}<br>Due: ${esc(inv.dueDate || "")}</p><table><tr><th>Item</th><th class=r>Amount</th></tr>${inv.items.map((x) => `<tr><td>${esc(x.name)}</td><td class=r>${esc(inv.currency)} ${Number(x.total ?? x.unitPrice).toFixed(2)}</td></tr>`).join("")}<tr><td><b>Total</b></td><td class=r><b>${esc(inv.currency)} ${inv.total.toFixed(2)}</b></td></tr></table><p>Thank you for using Climeam.</p><script>print()</script>`;
+        return new Response(html, { headers: { ...cors(req), "Content-Type": "text/html; charset=utf-8", "Content-Disposition": `attachment; filename="${inv.number}.html"` } });
+      }
+    }
+
     if (path === "/api/billing/invoices" && method === "GET") {
       requireWorkspace(ctx);
       const invoices = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select id,number,kind,amount::float8 as amount,currency,status,issued_at as "issuedAt",due_at as "dueAt",paid_at as "paidAt",created_at as "createdAt"
