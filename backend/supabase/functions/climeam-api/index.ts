@@ -1,0 +1,816 @@
+// Climeam AI Agent pilot API on Supabase Edge Functions (Deno).
+// Real routes only. Anything not implemented returns 501 not_connected.
+// DB: SUPABASE_DB_URL is provided by Supabase. Every transaction drops to
+// the limited climeam_app role and sets RLS scope, same model as Node API.
+// Passwords: PBKDF2-SHA256 via WebCrypto (format pbkdf2-sha256$iter$salt$hash).
+// No users existed at pilot start, so no Argon2 hashes need migration.
+// If an Argon2 hash is ever found, login fails closed with password_reset_required.
+// @ts-nocheck
+import postgres from "npm:postgres@3.4.7";
+
+const DB_URL = Deno.env.get("SUPABASE_DB_URL") || "";
+const sql = DB_URL ? postgres(DB_URL, { max: 5, prepare: false, idle_timeout: 60, connect_timeout: 10 }) : null;
+const ORIGINS = (Deno.env.get("APP_ORIGINS") || "https://climeamai.meatnco.com,https://climeam-ai-agent.pages.dev").split(",").map((s) => s.trim()).filter(Boolean);
+const ALLOW_SIGNUP = (Deno.env.get("ALLOW_SIGNUP") || "true") !== "false";
+const COOKIE = "__Host-climeam_session";
+const PLANS = {
+  starter: { services: ["whatsapp", "inbox", "live_replies", "ai_setup", "simple_crm", "lead_capture", "human_takeover", "basic_reports", "invoices"], channels: ["whatsapp"] },
+  growth: { services: ["whatsapp", "instagram", "facebook", "inbox", "live_replies", "ai_setup", "standard_crm", "lead_capture", "human_takeover", "booking", "orders", "invoices", "follow_up", "pipeline", "tags_groups", "quick_replies", "templates", "basic_automations", "analytics"], channels: ["whatsapp", "instagram", "facebook"] },
+  pro: { services: ["whatsapp", "instagram", "facebook", "website_chat", "all_social_media", "ecommerce_sync", "erp_sync", "inbox", "live_replies", "ai_setup", "advanced_crm", "lead_capture", "human_takeover", "booking", "orders", "invoices", "follow_up", "pipeline", "tags_groups", "quick_replies", "templates", "campaigns", "basic_automations", "advanced_automations", "chatbot_flows", "fraud_checker", "lead_finder", "api_webhooks", "white_label", "analytics", "advanced_analytics", "custom_fields", "multi_location"], channels: ["whatsapp", "instagram", "facebook", "website"] },
+};
+const SERVICE_KEYS = ["whatsapp","facebook","instagram","website_chat","all_social_media","ecommerce_sync","erp_sync","booking","orders","invoices","campaigns","basic_automations","advanced_automations","chatbot_flows","fraud_checker","lead_finder","api_webhooks","white_label","simple_crm","standard_crm","advanced_crm","inbox","live_replies","ai_setup","lead_capture","human_takeover","follow_up","pipeline","tags_groups","quick_replies","templates","analytics","advanced_analytics","custom_fields","multi_location","basic_reports"];
+const TRIAL_SERVICES = ["website_chat", "booking", "orders"];
+const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") || "";
+const GEMINI_MODEL = (Deno.env.get("GEMINI_MODEL") || "gemini-3.1-flash-lite").replace(/[^a-zA-Z0-9._-]/g, "");
+let plansCache={at:0,data:null},healthCache={at:0,data:null}; const adminCache=new Map(); const ctxCache=new Map();
+const GEMINI_TIMEOUT_MS = Math.min(30000, Math.max(3000, Number(Deno.env.get("GEMINI_TIMEOUT_MS")) || 12000));
+
+class HttpError extends Error { constructor(status, code, message, fields) { super(message); this.status = status; this.code = code; this.fields = fields; } }
+const err = (s, c, m, f) => { throw new HttpError(s, c, m, f); };
+
+function cors(req) {
+  const o = req.headers.get("origin") || "";
+  const h = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+  if (o && (ORIGINS.includes(o) || /^https:\/\/[a-z0-9-]+\.climeam-ai-agent\.pages\.dev$/.test(o))) { h["Access-Control-Allow-Origin"] = o; h["Access-Control-Allow-Credentials"] = "true"; h["Access-Control-Allow-Headers"] = "Content-Type, Authorization"; h["Access-Control-Allow-Methods"] = "GET,POST,PUT,PATCH,DELETE,OPTIONS"; h["Access-Control-Max-Age"] = "86400"; h["Vary"] = "Origin"; }
+  return h;
+}
+function json(req, data, status = 200, extra = {}) { const body = JSON.stringify(data); return new Response(body, { status, headers: { ...cors(req), ...extra } }); }
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+async function sha256hex(text) { const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join(""); }
+async function hashPassword(pw) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw.normalize("NFKC")), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 210000 }, key, 256);
+  return `pbkdf2-sha256$210000$${b64(salt)}$${b64(bits)}`;
+}
+async function verifyPassword(hash, pw) {
+  if (!hash) { await hashPassword("dummy-password-for-timing"); return false; }
+  if (hash.startsWith("$argon2")) err(409, "password_reset_required", "This account uses an older password format. Ask Climeam for a password reset link.");
+  const [kind, iter, salt, want] = String(hash).split("$");
+  if (kind !== "pbkdf2-sha256") return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw.normalize("NFKC")), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unb64(salt), iterations: Number(iter) }, key, 256);
+  const got = b64(bits);
+  if (got.length !== want.length) return false;
+  let diff = 0; for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
+  return diff === 0;
+}
+function checkPassword(pw, mail) {
+  const p = pw.toLowerCase(), name = String(mail).split("@")[0].toLowerCase();
+  if (pw.length < 12) err(400, "invalid_input", "Use at least 12 characters.", { password: "Use at least 12 characters." });
+  if (new Set(p).size < 5) err(400, "invalid_input", "This password is too easy to guess.", { password: "This password is too easy to guess." });
+  if (name.length > 3 && p.includes(name)) err(400, "invalid_input", "Do not use your email name in the password.", { password: "Do not use your email name in the password." });
+}
+const text = (v, min, max, field) => { const s = typeof v === "string" ? v.trim() : ""; if (s.length < min || s.length > max) err(400, "invalid_input", `Check ${field}.`, { [field]: `Use ${min} to ${max} characters.` }); return s; };
+const optText = (v, max) => typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
+const emailOf = (v) => { const s = text(v, 3, 200, "email").toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s)) err(400, "invalid_input", "Enter a valid email.", { email: "Enter a valid email." }); return s; };
+const slug = (s) => s.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "workspace";
+
+// One transaction, limited role, RLS scope set. scope: {workspaceId,userId,companyAdmin}
+async function tx(scope, fn) {
+  if (!sql) err(503, "database_not_connected", "Database is not connected to this function yet.");
+  let last;
+  for (let i = 0; i < 3; i++) {
+    try {
+      return await sql.begin(async (t) => {
+        await t`select set_config('app.workspace_id', ${scope.workspaceId || ""}, true), set_config('app.user_id', ${scope.userId || ""}, true), set_config('app.company_admin', ${scope.companyAdmin ? "on" : ""}, true)`;
+        await t`set local role climeam_app`;
+        return await fn(t);
+      });
+    } catch (e) {
+      last = e;
+      if (e instanceof HttpError || e.code?.startsWith?.("23") || e.code?.startsWith?.("42")) throw e;
+      await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+    }
+  }
+  throw last;
+}
+const system = (fn) => tx({}, fn);
+
+async function startSession(t, req, userId, workspaceId) {
+  const token = b64(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = await sha256hex(token);
+  await t`insert into sessions(token_hash,user_id,workspace_id,ip_address,user_agent,expires_at)
+    values (decode(${hash},'hex'),${userId},${workspaceId},${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null},${(req.headers.get("user-agent") || "").slice(0, 300)},now()+interval '30 days')`;
+  await t`delete from sessions where expires_at < now()`;
+  return token;
+}
+const cookieHeader = (token, maxAge = 2592000) => `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAge}`;
+function sessionToken(req) {
+  const auth = req.headers.get("authorization") || "";
+  if (auth.startsWith("Bearer ")) return auth.slice(7).trim();
+  const c = req.headers.get("cookie") || "";
+  const m = c.match(new RegExp(`(?:^|; )${COOKIE}=([^;]+)`)) || c.match(/(?:^|; )climeam_session=([^;]+)/);
+  return m ? m[1] : null;
+}
+async function loadCtx(req) {
+  const token = sessionToken(req);
+  if (!token || token.length > 100) return {};
+  const hash = await sha256hex(token);
+  const hit = ctxCache.get(hash); if (hit && Date.now() - hit.at < 5000) return hit.ctx;
+  const rows = await sql`select s.id as session_id, s.workspace_id, s.visit_workspace_id, s.visit_until, s.mfa_verified_at, u.id as user_id, u.email, u.full_name, u.is_company_admin, u.mfa_enabled_at, coalesce((select jsonb_agg(jsonb_build_object('id',m.workspace_id,'role',m.role,'name',w.business_name,'plan',w.plan_key,'status',w.status,'subdomain',w.subdomain) order by w.business_name) from team_members m join workspaces w on w.id=m.workspace_id where m.user_id=u.id),'[]'::jsonb) as memberships, (select row_to_json(p) from (select language,palette,color_mode as "colorMode",timezone,notifications,dashboard from user_preferences where user_id=u.id) p) as preferences
+    from sessions s join users u on u.id=s.user_id
+    where s.token_hash=decode(${hash},'hex') and s.expires_at>now() and not s.mfa_pending and u.disabled_at is null`;
+  if (!rows[0]) return {};
+  const r = rows[0];
+  const memberships = r.memberships || [];
+  const visit = r.visit_workspace_id && r.visit_until && new Date(r.visit_until) > new Date() ? { workspaceId: r.visit_workspace_id, until: r.visit_until } : null;
+  const active = memberships.find((m) => m.id === r.workspace_id) || (visit ? { id: visit.workspaceId, role: 'admin' } : memberships[0]);
+  const ctx = { sessionId: r.session_id, user: { id: r.user_id, email: r.email, name: r.full_name, isCompanyAdmin: r.is_company_admin, mfaEnabled: Boolean(r.mfa_enabled_at), mfaVerified: Boolean(r.mfa_verified_at) }, memberships, visit, workspaceId: active?.id || null, role: active?.role || null, preferences: r.preferences || null }; ctxCache.set(hash, { at: Date.now(), ctx }); return ctx;
+}
+function requireUser(ctx) { if (!ctx.user) err(401, "sign_in_required", "Please sign in."); }
+function requireAdmin(ctx) { requireUser(ctx); if (!ctx.user.isCompanyAdmin) err(403, "company_admin_only", "Only Climeam staff can open this."); }
+function requireWorkspace(ctx, write = false) {
+  requireUser(ctx);
+  if (!ctx.workspaceId) err(403, "no_workspace", "This account has no workspace.");
+  if (write && !["owner", "admin", "agent"].includes(ctx.role)) err(403, "not_allowed", "Your role does not allow this.");
+}
+async function attempt(kind, mail, ip) {
+  const key = mail ? await sha256hex(mail.toLowerCase()) : null;
+  const rows = await system(async (t) => {
+    const [r] = await t`insert into auth_attempts(kind,email_key,ip_address) values (${kind},${key ? t`decode(${key},'hex')` : null},${ip}) returning id`;
+    const [n] = await t`select count(*)::int as n from auth_attempts where kind=${kind} and not succeeded and created_at>now()-interval '15 minutes'
+      and (${key}::text is null or email_key=decode(${key || ""},'hex'))`;
+    return [{ id: r.id, blocked: n.n > 20 }];
+  });
+  if (rows[0].blocked) err(429, "too_many_attempts", "Too many attempts. Please wait 15 minutes and try again.");
+  return rows[0].id;
+}
+const succeeded = (t, id) => t`update auth_attempts set succeeded=true where id=${id}`;
+async function audit(t, ctx, action, workspaceId = null, detail = {}) {
+  await t`insert into audit_logs(workspace_id,actor_user_id,action,detail) values (${workspaceId},${ctx.user?.id || null},${action},${JSON.stringify(detail)}::jsonb)`;
+}
+
+const WORKSPACE_SQL = (t, id) => t`select w.id, w.business_name, w.industry, w.country, w.subdomain, w.plan_key, w.status, w.created_at, w.currency, w.timezone,
+  w.team_seats_override, w.crm_level_override, w.auto_reply_enabled,
+  p.name as plan_name, p.price_usd_monthly, p.conversations_per_month, p.crm_level, p.team_seats,
+  u.period_start as usage_start, u.conversation_limit, u.conversations_used, u.ai_replies_used, u.wallet_balance_usd, u.period_end as credit_end,
+  s.current_period_end, s.next_billing_date, s.cancel_at_period_end, s.status as subscription_status,
+  coalesce((select jsonb_object_agg(service_key, allowed) from service_access a where a.workspace_id=w.id),'{}') as overrides,
+  (select count(*)::int from team_members tm where tm.workspace_id=w.id) as members,
+  w.admin_note, bp.auto_billing, bp.coupon_code, bp.payment_method_status,
+  coalesce((select sum(cost_usd) from ai_usage a where a.workspace_id=w.id and not a.own_key and a.created_at>=date_trunc('month',now())),0) as ai_cost,
+  coalesce((select count(*) from invoices i where i.workspace_id=w.id and i.status='open'),0)::int as open_invoices,
+  coalesce((select sum(amount) from invoices i where i.workspace_id=w.id and i.status='open'),0) as open_amount,
+  coalesce((select count(*) from invoices i where i.workspace_id=w.id and i.status='open' and i.due_at<now()),0)::int as overdue_invoices,
+  coalesce((select count(*) from customer_invoices ci where ci.workspace_id=w.id),0)::int as own_invoices,
+  coalesce((select sum(total-paid_amount) from customer_invoices ci where ci.workspace_id=w.id and ci.status in ('draft','sent','partially_paid')),0) as own_due,
+  coalesce((select jsonb_agg(jsonb_build_object('system',e.system,'status',e.status,'lastSyncAt',e.last_sync_at,'error',e.last_error) order by e.system) from erp_connections e where e.workspace_id=w.id),'[]'::jsonb) as erp,
+  coalesce((select count(*) from support_tickets st where st.workspace_id=w.id and st.status='open'),0)::int as open_support
+  from workspaces w join plans p on p.key=w.plan_key
+  left join lateral (select * from usage_ledger x where x.workspace_id=w.id order by period_start desc limit 1) u on true
+  left join lateral (select * from subscriptions x where x.workspace_id=w.id order by created_at desc limit 1) s on true
+  left join billing_profiles bp on bp.workspace_id=w.id
+  ${id ? t`where w.id=${id}` : t``} order by w.created_at desc limit 500`;
+function view(r) {
+  const limit = r.conversation_limit ?? 0, used = r.conversations_used ?? 0, remaining = Math.max(0, limit - used);
+  const included = PLANS[r.plan_key].services, trial = r.status === "trial";
+  const services = SERVICE_KEYS.map((service) => {
+    const own = Object.hasOwn(r.overrides || {}, service), plan = included.includes(service), extra = trial && TRIAL_SERVICES.includes(service);
+    return { service, allowed: own ? r.overrides[service] : plan || extra, source: own ? "admin_override" : plan ? "plan" : extra ? "trial" : "locked_by_plan" };
+  });
+  return {
+    workspace: { id: r.id, businessName: r.business_name, industry: r.industry, country: r.country, subdomain: r.subdomain, planKey: r.plan_key, status: r.status, createdAt: r.created_at, currency: r.currency, timezone: r.timezone, autoReply: r.auto_reply_enabled },
+    plan: { key: r.plan_key, name: r.plan_name, priceUsdMonthly: Number(r.price_usd_monthly), conversationsPerMonth: r.conversations_per_month, crmLevel: r.crm_level_override || r.crm_level, teamSeats: r.team_seats_override || r.team_seats, channels: PLANS[r.plan_key].channels },
+    credits: { workspaceId: r.id, limit, used, remaining, percentUsed: limit ? Math.round(used / limit * 100) : 0, aiReplies: r.ai_replies_used ?? 0, walletUsd: Number(r.wallet_balance_usd || 0), creditEndDate: r.credit_end || r.current_period_end, estimatedFinishDate: null, nextBillingDate: r.next_billing_date || r.current_period_end, warning: remaining === 0 ? "credits_finished" : used / (limit || 1) >= 0.8 ? "credits_low_80_percent" : null },
+    subscription: { status: r.subscription_status, trialDaysLeft: r.current_period_end ? Math.max(0, Math.ceil((new Date(r.current_period_end)-Date.now())/86400000)) : null, periodEnd: r.current_period_end, cancelAtPeriodEnd: Boolean(r.cancel_at_period_end) },
+    members: r.members, services, money:(()=>{const revenue=['active','past_due'].includes(r.status)?Number(r.price_usd_monthly):0; const aiCost=Number(r.ai_cost||0); const cost=Math.round((aiCost+3+revenue*0.05)*100)/100; return {revenue,aiCost,cost,profit:Math.round((revenue-cost)*100)/100};})(), aiCost:Number(r.ai_cost||0), openInvoices:r.open_invoices||0, openAmount:Number(r.open_amount||0), overdueInvoices:r.overdue_invoices||0, ownInvoices:r.own_invoices||0, ownInvoicesDue:Number(r.own_due||0), erp:r.erp||[], autoBilling:r.auto_billing!==false, couponCode:r.coupon_code||null, paymentMethodStatus:r.payment_method_status==='card_on_file'?'ok':r.payment_method_status==='manual'?'none':'none', aiLimitUsd:10, seatsOverride:r.team_seats_override||null, crmOverride:r.crm_level_override||null, note:r.admin_note||'', tickets:r.open_support||0, people:[], support:[], emails:[], invoices:[], alerts:[], nextNeed: (r.overdue_invoices>0)?'Payment is late. Contact the owner':remaining===0?'Credits are finished. Add a pack':r.status==='trial'?'Finish setup and test agent':(r.open_support>0)?'Answer support question':'Monitor replies and credits',
+  };
+}
+async function workspaceView(t, id) { const rows = await WORKSPACE_SQL(t, id); return rows[0] ? view(rows[0]) : null; }
+
+async function bodyOf(req) { if (req.method === "GET" || req.method === "DELETE") return {}; try { return await req.json(); } catch { return {}; } }
+const page = (url) => [Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50)), Math.max(0, Number(url.searchParams.get("offset")) || 0)];
+
+
+const money=(v,field='amount')=>{const n=Number(v); if(!Number.isFinite(n)||n<0||n>10000000) err(400,'invalid_input',`Check ${field}.`,{[field]:'Use a valid amount.'}); return Math.round(n*100)/100;};
+const qty=(v)=>{const n=Number(v??1); if(!Number.isFinite(n)||n<=0||n>100000) err(400,'invalid_input','Check quantity.'); return n;};
+function itemsOf(body){ if(!Array.isArray(body.items)||!body.items.length||body.items.length>100) err(400,'invalid_input','Add at least one item.',{items:'Add at least one item.'}); return body.items.map(x=>({productId:/^[0-9a-f-]{36}$/i.test(x.productId||'')?x.productId:null,name:text(x.name,1,160,'itemName'),quantity:qty(x.quantity),unitPrice:money(x.unitPrice,'unitPrice')})); }
+async function ensureContact(t,workspaceId,body){ if(/^[0-9a-f-]{36}$/i.test(body.contactId||'')){ const [c]=await t`select id,name,phone,email,address from contacts where id=${body.contactId} and workspace_id=${workspaceId}`; if(!c) err(404,'contact_not_found','Contact not found.'); return c; } if(body.customerName||body.name){ const [c]=await t`insert into contacts(workspace_id,name,phone,email,channel,stage,address) values (${workspaceId},${text(body.customerName||body.name,1,120,'customerName')},${optText(body.phone,40)},${optText(body.email,200)},${optText(body.channel||body.sourceChannel,40)||'manual'},'new',${optText(body.address||body.deliveryAddress,300)}) returning id,name,phone,email,address`; return c; } return null; }
+async function nextRef(t,workspaceId,kind,prefix){ const [c]=await t`insert into counters(workspace_id,kind,next_value) values (${workspaceId},${kind},2) on conflict (workspace_id,kind) do update set next_value=counters.next_value+1 returning next_value-1 as n`; return prefix+'-'+String(c.n).padStart(5,'0'); }
+const BILLING_TEMPLATES={invoice:{subject:'Invoice {{invoiceNumber}} from Climeam',body:'Hello {{customerName}},\n\nYour invoice {{invoiceNumber}} for {{amount}} {{currency}} is ready. Due date: {{dueDate}}.\n\nThank you,\nClimeam Billing'},reminder:{subject:'Reminder: invoice {{invoiceNumber}} due soon',body:'Hello {{customerName}},\n\nThis is a reminder that invoice {{invoiceNumber}} for {{amount}} {{currency}} is due on {{dueDate}}.\n\nThank you,\nClimeam Billing'},receipt:{subject:'Payment received for invoice {{invoiceNumber}}',body:'Hello {{customerName}},\n\nWe received your payment for invoice {{invoiceNumber}}. Thank you.\n\nClimeam Billing'},failed:{subject:'Payment failed for invoice {{invoiceNumber}}',body:'Hello {{customerName}},\n\nYour payment for invoice {{invoiceNumber}} did not go through. Please update your payment method.\n\nClimeam Billing'},credit_low:{subject:'Your Climeam conversation credits are low',body:'Hello {{customerName}},\n\nYour conversation credits are low. Please top up or upgrade to keep replies running.\n\nClimeam Billing'}};
+
+
+const cleanReply = (v) => String(v || "").replace(/[—–]/g, "-").replace(/\s+\n/g, "\n").trim().slice(0, 1200);
+const hasBangla = (v) => /[\u0980-\u09FF]/.test(String(v || ""));
+function ruleReply(ctx, msg) {
+  const lower = msg.toLowerCase(); let reply = null, decision = "rule_based";
+  const faq = ctx.faqs.find((f) => lower.includes(String(f.question).toLowerCase().slice(0, 24)) || String(f.question).toLowerCase().split(/\W+/).filter((x) => x.length > 3).some((x) => lower.includes(x)));
+  if (faq) { reply = faq.answer; decision = "faq"; }
+  if (!reply) {
+    const prod = ctx.products.find((x) => lower.includes(String(x.name).toLowerCase()));
+    if (prod) { reply = `${prod.name} is ${prod.price} ${prod.currency || ""}. ${prod.description || ""} Status: ${prod.stock_status || "available"}. Would you like to book or order?`; decision = "product"; }
+    else if (/(price|cost|service|product|menu)/.test(lower) && ctx.products.length) { reply = "Here are some options: " + ctx.products.slice(0, 5).map((x) => `${x.name} (${x.price} ${x.currency || ""})`).join(", ") + ". Which one do you need?"; decision = "product_list"; }
+  }
+  if (!reply) {
+    const p = ctx.profile;
+    if (/(hour|open|close|time)/.test(lower)) reply = `Our hours are ${JSON.stringify(p?.hours || {})}.`;
+    else if (/(address|location|where)/.test(lower)) reply = p?.address || "Please share your area and our team will confirm the location.";
+    else if (/(delivery|deliver)/.test(lower)) reply = p?.delivery_info || "Please share your address and our team will confirm delivery.";
+    else if (/(pay|payment|bkash|nagad|card|cash)/.test(lower)) reply = p?.payment_info || "Our team will confirm payment options for your order.";
+    else if (/(book|appointment|reserve)/.test(lower)) reply = "Sure. Please share your name, phone number, service, preferred date and time. Our team will confirm the booking.";
+    else if (/(order|buy)/.test(lower)) reply = "Sure. Please share the item, quantity, your name, phone number and delivery address.";
+    else if (p?.health_rules && /(pain|diagnos|medicine|treatment|symptom|emergency)/.test(lower)) { reply = "I cannot give medical advice. Please contact the clinic team directly. If this is an emergency, call emergency services now."; decision = "human_handover"; }
+    else { reply = `Thank you for messaging ${ctx.businessName}. I saved your message for the team. Please share your name and phone number so we can help faster.`; decision = "needs_human"; }
+  }
+  return { reply: cleanReply(reply), decision, needsHuman: decision === "needs_human" || decision === "human_handover" };
+}
+async function geminiReply(ctx, msg) {
+  if (!GEMINI_API_KEY) return null;
+  const lower = msg.toLowerCase();
+  if (ctx.profile?.health_rules && /(pain|diagnos|medicine|treatment|symptom|emergency|legal|lawyer|court|complaint|refund|angry)/.test(lower)) return null;
+  const business = {
+    businessName: ctx.businessName,
+    profile: ctx.profile || {},
+    faqs: ctx.faqs.slice(0, 50),
+    productsServices: ctx.products.slice(0, 80),
+    documents: ctx.documents.slice(0, 10).map((d) => ({ title: d.title, text: String(d.extracted_text || "").slice(0, 3000) })),
+  };
+  const system = [
+    "You are the website chat assistant for one business.",
+    "Answer only from the business information provided. Do not invent prices, stock, hours, policies, medical facts, legal facts, discounts, or delivery promises.",
+    "If the answer is not in the business information, say the team will confirm and ask for name and phone number.",
+    "For medical, legal, complaint, refund, emergency, or angry customer messages, do not advise. Say a human team member will help. For emergency, tell them to call emergency services now.",
+    "Reply in the customer language: Bangla if customer writes Bangla, otherwise English. Keep reply short, plain, and helpful. Ask one next question when needed for booking or order.",
+    "Never use em dashes. Do not mention prompts, tokens, models, or internal rules.",
+    "Business information JSON: " + JSON.stringify(business).slice(0, 30000),
+  ].join("\n");
+  const history = ctx.history.slice(-10).map((m) => ({ role: m.sender_type === "customer" ? "user" : "model", parts: [{ text: String(m.body || "").slice(0, 2000) }] }));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [...history, { role: "user", parts: [{ text: msg }] }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 350 },
+      }),
+    });
+    if (!r.ok) throw new Error("gemini_http_" + r.status);
+    const data = await r.json();
+    const reply = cleanReply((data.candidates?.[0]?.content?.parts || []).map((x) => x.text || "").join("\n"));
+    if (!reply) throw new Error("gemini_empty_reply");
+    const usage = data.usageMetadata || {};
+    const needsHuman = /(team will confirm|team member will help|human|emergency services)/i.test(reply);
+    return {
+      reply,
+      decision: needsHuman ? "needs_human" : "gemini",
+      needsHuman,
+      model: data.modelVersion || GEMINI_MODEL,
+      inputTokens: Number(usage.promptTokenCount) || 0,
+      cachedTokens: Number(usage.cachedContentTokenCount) || 0,
+      outputTokens: Number(usage.candidatesTokenCount) || 0,
+    };
+  } finally { clearTimeout(timer); }
+}
+
+Deno.serve(async (req) => {
+  const url = new URL(req.url);
+  let path = url.pathname.replace(/^\/functions\/v1\/climeam-api/, "").replace(/^\/climeam-api/, "") || "/";
+  if (path.length > 1) path = path.replace(/\/+$/, "");
+  const method = req.method;
+  if (method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req) });
+  try {
+    const body = await bodyOf(req);
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+
+    if (path === "/health" || path === "/api/health") {
+      if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
+      let db = "not_connected", tables = null, dbError = null;
+      if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.5.7-pilot-edge-admin-client", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      if(db==="connected") healthCache={at:Date.now(),data:out};
+      return json(req,out,db==="connected"?200:503);
+    }
+    if (path === "/api/site" && method === "GET") return json(req,{site:null},200,{ "Cache-Control":"public, max-age=300" });
+    if (path === "/api/plans" && method === "GET") {
+      const base=[["starter","Starter",49,300,"simple",2],["growth","Growth",99,1000,"standard",5],["pro","Pro",199,2000,"advanced",10]];
+      return json(req,{plans:base.map(r=>({key:r[0],name:r[1],priceUsdMonthly:r[2],conversationsPerMonth:r[3],crmLevel:r[4],teamSeats:r[5],channels:PLANS[r[0]].channels,services:PLANS[r[0]].services}))},200,{"Cache-Control":"public, max-age=300"});
+    }
+    if (path === "/api/auth/register" && method === "POST") {
+      if (!ALLOW_SIGNUP) err(403, "signup_closed", "New sign-ups are closed. Ask Climeam for an invite.");
+      const mail = emailOf(body.email), pw = text(body.password, 1, 128, "password"), name = text(body.name, 1, 100, "name"), business = text(body.businessName, 2, 100, "businessName");
+      const industry = ["clinic","restaurant","salon","automobile","ecommerce","other"].includes(body.industry) ? body.industry : null;
+      let zone = "UTC"; try { new Intl.DateTimeFormat("en", { timeZone: body.timezone || "UTC" }); zone = body.timezone || "UTC"; } catch {}
+      checkPassword(pw, mail);
+      const attemptId = await attempt("register", mail, ip);
+      const hash = await hashPassword(pw);
+      const workspaceId = crypto.randomUUID();
+      const subdomain = `${slug(business)}-${workspaceId.slice(0, 6)}`;
+      let token;
+      try {
+        token = await tx({ workspaceId }, async (t) => {
+          const [u] = await t`insert into users(email,password_hash,full_name,password_changed_at) values (${mail},${hash},${name},now()) returning id`;
+          await t`insert into workspaces(id,business_name,subdomain,status,plan_key,industry,timezone,auto_reply_enabled) values (${workspaceId},${business},${subdomain},'trial','starter',${industry},${zone},true)`;
+          await t`insert into team_members(workspace_id,user_id,role) values (${workspaceId},${u.id},'owner')`;
+          await t`insert into subscriptions(workspace_id,plan_key,status,provider,current_period_start,current_period_end) values (${workspaceId},'starter','trialing','manual',now(),now()+interval '14 days')`;
+          await t`insert into usage_ledger(workspace_id,period_start,period_end,conversation_limit) select ${workspaceId},now(),now()+interval '1 month',conversations_per_month from plans where key='starter'`;
+          await t`insert into user_preferences(user_id) values (${u.id})`;
+          await t`insert into agent_profiles(workspace_id,health_rules) values (${workspaceId},${industry === "clinic"})`;
+          await t`insert into billing_profiles(workspace_id,company_name,billing_email) values (${workspaceId},${business},${mail})`;
+          await succeeded(t, attemptId);
+          const tk = await startSession(t, req, u.id, workspaceId);
+          await audit(t, { user: { id: u.id } }, "account_created", workspaceId);
+          return tk;
+        });
+      } catch (e) {
+        if (e.code === "23505") err(409, "account_exists", "An account with this email may already exist. Try to sign in.");
+        throw e;
+      }
+      return json(req, { ok: true, workspaceId, sessionToken: token }, 201, { "Set-Cookie": cookieHeader(token) });
+    }
+
+    if (path === "/api/auth/login" && method === "POST") {
+      const mail = emailOf(body.email), pw = text(body.password, 1, 128, "password");
+      const attemptId = await attempt("login", mail, ip);
+      const rows = await system((t) => t`select id,password_hash,mfa_enabled_at,disabled_at,is_company_admin from users where email=${mail}`);
+      const u = rows[0];
+      const ok = await verifyPassword(u?.password_hash, pw);
+      if (!ok || u.disabled_at) err(401, "wrong_login", "The email or password is not correct.");
+      if (u.mfa_enabled_at) err(501, "mfa_not_connected", "Two-step sign-in verification is not connected in the pilot API yet. Use the Node API or ask Climeam to reset two-step sign-in.");
+      const memberships = await tx({ userId: u.id }, (t) => t`select workspace_id from team_members where user_id=${u.id} order by created_at limit 1`);
+      const token = await system(async (t) => {
+        await succeeded(t, attemptId);
+        const tk = await startSession(t, req, u.id, memberships[0]?.workspace_id || null);
+        await t`update users set last_login_at=now() where id=${u.id}`;
+        await audit(t, { user: { id: u.id } }, "login");
+        return tk;
+      });
+      return json(req, { ok: true, sessionToken: token }, 200, { "Set-Cookie": cookieHeader(token) });
+    }
+
+    // First company admin. Needs ADMIN_SETUP_TOKEN secret set by owner in
+    // Supabase Edge Function secrets, and no company admin may exist yet.
+    if (path === "/api/admin/bootstrap" && method === "POST") {
+      const want = Deno.env.get("ADMIN_SETUP_TOKEN") || "";
+      if (!want) err(501, "setup_not_connected", "Admin setup is not connected. Owner must set ADMIN_SETUP_TOKEN in Supabase Edge Function secrets first.");
+      if (!body.setupToken || body.setupToken !== want) err(403, "wrong_setup_token", "Setup token is not correct.");
+      const mail = emailOf(body.email), pw = text(body.password, 1, 128, "password"), name = text(body.name, 1, 100, "name");
+      checkPassword(pw, mail);
+      const hash = await hashPassword(pw);
+      const userId = await system(async (t) => {
+        const [n] = await t`select count(*)::int as n from users where is_company_admin`;
+        if (n.n > 0) err(409, "admin_exists", "A company admin already exists. Bootstrap is closed.");
+        const [u] = await t`insert into users(email,password_hash,full_name,is_company_admin,password_changed_at) values (${mail},${hash},${name},true,now()) returning id`;
+        await t`insert into user_preferences(user_id) values (${u.id})`;
+        await audit(t, { user: { id: u.id } }, "company_admin_created");
+        return u.id;
+      });
+      return json(req, { ok: true, userId, next: "Remove ADMIN_SETUP_TOKEN secret now, then sign in with POST /api/auth/login." }, 201);
+    }
+
+    const ctx = await loadCtx(req);
+
+    if (path === "/api/auth/me" && method === "GET") {
+      if (!ctx.user) return json(req, { signedIn: false, mfaPending: false, signupOpen: ALLOW_SIGNUP });
+      return json(req, { signedIn: true, user: ctx.user, workspaces: ctx.memberships, workspaceId: ctx.workspaceId, role: ctx.role, visit: ctx.visit || null, adminNeedsMfa: false, preferences: ctx.preferences || null });
+    }
+    if (path === "/api/auth/logout" && method === "POST") {
+      if (ctx.sessionId) await system((t) => t`delete from sessions where id=${ctx.sessionId}`);
+      return json(req, { ok: true }, 200, { "Set-Cookie": cookieHeader("", 0) });
+    }
+    if (path === "/api/auth/workspace" && method === "POST") {
+      requireUser(ctx);
+      if (!ctx.memberships.some((m) => m.id === body.workspaceId)) err(403, "workspace_access_denied", "You are not a member of this workspace.");
+      await system((t) => t`update sessions set workspace_id=${body.workspaceId} where id=${ctx.sessionId}`);
+      return json(req, { ok: true });
+    }
+    if (path === "/api/workspace" && method === "GET") {
+      requireWorkspace(ctx);
+      const v = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => workspaceView(t, ctx.workspaceId));
+      if (!v) err(404, "not_found", "Workspace not found.");
+      return json(req, v);
+    }
+
+    // ---------- Account + Client dashboard ----------
+    if (path === "/api/account/sessions" && method === "GET") { requireUser(ctx);
+      const sessions = await system((t) => t`select id,ip_address::text as ip,user_agent as "userAgent",last_seen_at as "lastSeenAt",created_at as "createdAt",(id=${ctx.sessionId}) as current from sessions where user_id=${ctx.user.id} and expires_at>now() order by last_seen_at desc`);
+      return json(req, { sessions }); }
+    if (path === "/api/account/sessions/end-others" && method === "POST") { requireUser(ctx);
+      await system(async (t) => { await t`delete from sessions where user_id=${ctx.user.id} and id<>${ctx.sessionId}`; await audit(t, ctx, "sessions_ended"); });
+      return json(req, { ok: true }); }
+    const sessRoute = path.match(/^\/api\/account\/sessions\/([0-9a-f-]{36})$/i);
+    if (sessRoute && method === "DELETE") { requireUser(ctx);
+      await system(async (t) => { await t`delete from sessions where id=${sessRoute[1]} and user_id=${ctx.user.id} and id<>${ctx.sessionId}`; await audit(t, ctx, "session_ended"); });
+      return json(req, { ok: true }); }
+    if (path === "/api/account/profile" && method === "PATCH") { requireUser(ctx); const name = text(body.name, 1, 100, "name");
+      await system(async (t) => { await t`update users set full_name=${name},updated_at=now() where id=${ctx.user.id}`; await audit(t, ctx, "profile_changed"); });
+      return json(req, { ok: true }); }
+    if (path === "/api/account/preferences" && method === "PATCH") { requireUser(ctx);
+      const preferences = await system(async (t) => { await t`insert into user_preferences(user_id) values (${ctx.user.id}) on conflict(user_id) do nothing`;
+        const [p] = await t`update user_preferences set language=coalesce(${optText(body.language, 10)},language),palette=coalesce(${optText(body.palette, 40)},palette),color_mode=coalesce(${optText(body.colorMode, 20)},color_mode),timezone=coalesce(${optText(body.timezone, 80)},timezone),notifications=coalesce(${body.notifications ? JSON.stringify(body.notifications) : null}::jsonb,notifications),dashboard=coalesce(${body.dashboard ? JSON.stringify(body.dashboard) : null}::jsonb,dashboard) where user_id=${ctx.user.id} returning language,palette,color_mode as "colorMode",timezone,notifications,dashboard`; return p; });
+      return json(req, { ok: true, preferences }); }
+    if (path === "/api/account/password" && method === "POST") { requireUser(ctx); const cur = text(body.currentPassword, 1, 128, "currentPassword"); const pw = text(body.password || body.newPassword, 1, 128, "password"); checkPassword(pw, ctx.user.email);
+      const rows = await system((t) => t`select password_hash from users where id=${ctx.user.id}`); if (!await verifyPassword(rows[0]?.password_hash, cur)) err(403, "wrong_password", "Current password is not correct.");
+      const pwHash = await hashPassword(pw); await system(async (t) => { await t`update users set password_hash=${pwHash},password_changed_at=now(),updated_at=now() where id=${ctx.user.id}`; await t`delete from sessions where user_id=${ctx.user.id} and id<>${ctx.sessionId}`; await audit(t, ctx, "password_changed"); });
+      return json(req, { ok: true }); }
+    if (path === "/api/workspace" && method === "PATCH") { requireWorkspace(ctx, true); const name = text(body.businessName, 1, 100, "businessName");
+      await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, async (t) => { await t`update workspaces set business_name=${name},updated_at=now() where id=${ctx.workspaceId}`; await audit(t, ctx, "business_name_changed", ctx.workspaceId, { businessName: name }); });
+      return json(req, { ok: true }); }
+    const clientDash = path.match(/^\/api\/client\/workspaces\/([0-9a-f-]{36})\/dashboard$/i);
+    if (clientDash && method === "GET") { requireUser(ctx);
+      const wid = clientDash[1]; if (!ctx.user.isCompanyAdmin && !ctx.memberships.some((m) => m.id === wid)) err(403, "workspace_access_denied", "You are not a member of this workspace.");
+      const out = await tx({ companyAdmin: ctx.user.isCompanyAdmin, workspaceId: wid, userId: ctx.user.id }, async (t) => {
+        const v = await workspaceView(t, wid); if (!v) return null;
+        const [counts] = await t`select
+          (select count(*)::int from conversations where workspace_id=${wid} and status='needs_human') as "needsHuman",
+          (select count(*)::int from conversations where workspace_id=${wid} and status<>'resolved' and (status='needs_human' or team_read_at is null or last_message_at>team_read_at)) as "inboxWaiting",
+          (select count(*)::int from bookings where workspace_id=${wid} and status in ('confirmed','rescheduled') and starts_at>now()-interval '2 hours' and starts_at<now()+interval '7 days') as "bookingsWeek",
+          (select count(*)::int from orders where workspace_id=${wid} and status in ('new','pending','confirmed')) as "openOrders",
+          (select count(*)::int from customer_invoices where workspace_id=${wid} and status in ('sent','partially_paid')) as "unpaidInvoices",
+          (select count(*)::int from contacts where workspace_id=${wid}) as contacts`;
+        const contacts = await t`select id,name,phone,email,channel,stage,created_at as "createdAt" from contacts where workspace_id=${wid} order by created_at desc limit 10`;
+        const bookings = await t`select b.id,b.reference,c.name,b.service_name as service,b.starts_at as "startsAt",b.status from bookings b left join contacts c on c.id=b.contact_id where b.workspace_id=${wid} order by b.starts_at desc limit 10`;
+        const orders = await t`select o.id,o.reference,c.name,o.total::float8 as total,o.currency,o.status,o.created_at as "createdAt" from orders o left join contacts c on c.id=o.contact_id where o.workspace_id=${wid} order by o.created_at desc limit 10`;
+        return { ...v, counts, contacts: contacts.slice(0,5), conversations: [], bookings: bookings.slice(0,5), orders: orders.slice(0,5) };
+      });
+      if (!out) err(404, "not_found", "Workspace not found.");
+      return json(req, out); }
+    if (path === "/api/pending" && method === "GET") { requireWorkspace(ctx); const wid = ctx.workspaceId;
+      const out = await tx({ companyAdmin: ctx.user.isCompanyAdmin, workspaceId: wid, userId: ctx.user.id }, async (t) => {
+        const chats = await t`select cv.id,coalesce(c.name,'Website visitor') as name,cv.channel,cv.human_reason as reason,cv.last_message_at as at,(select body from messages m where m.conversation_id=cv.id and m.sender_type='customer' order by m.created_at desc limit 1) as text from conversations cv left join contacts c on c.id=cv.contact_id where cv.workspace_id=${wid} and cv.status='needs_human' order by cv.last_message_at limit 5`;
+        const orders = await t`select o.id,o.reference,coalesce(c.name,'Customer') as name,o.total::float8 as total,o.currency,o.created_at as at from orders o left join contacts c on c.id=o.contact_id where o.workspace_id=${wid} and o.status in ('new','pending') order by o.created_at limit 5`;
+        const invoices = await t`select id,number,customer_name as name,(total-paid_amount)::float8 as due,currency,due_date as at from customer_invoices where workspace_id=${wid} and status in ('sent','partially_paid') and due_date<current_date order by due_date limit 5`;
+        const tasks = await t`select id,title,due_at as at from tasks where workspace_id=${wid} and status='open' and due_at<=now() order by due_at limit 5`.catch(() => []);
+        const links = await t`select id,'erp' as kind,last_sync_at as at from erp_connections where workspace_id=${wid} and status='error' limit 5`;
+        const [today] = await t`select (select count(*)::int from messages where workspace_id=${wid} and sender_type='ai' and created_at>=date_trunc('day',now())) as "aiReplies",(select count(*)::int from messages where workspace_id=${wid} and sender_type='human' and created_at>=date_trunc('day',now())) as "teamReplies"`;
+        const bookings = await t`select b.id,coalesce(c.name,'Customer') as name,b.service_name as service,b.starts_at as "startsAt" from bookings b left join contacts c on c.id=b.contact_id where b.workspace_id=${wid} and b.status in ('confirmed','rescheduled') and b.starts_at>now()-interval '1 hour' order by b.starts_at limit 5`;
+        const few = (items) => ({ total: items.length, items });
+        return { chats: few(chats), unsent: few([]), orders: few(orders), invoices: few(invoices), tasks: few(tasks), links: few(links), today: { ...today, bookings } };
+      });
+      return json(req, out); }
+    if (path === "/api/setup" && method === "GET") { requireWorkspace(ctx); const wid = ctx.workspaceId;
+      const out = await tx({ companyAdmin: ctx.user.isCompanyAdmin, workspaceId: wid, userId: ctx.user.id }, async (t) => {
+        const v = await workspaceView(t, wid); if (!v) return null;
+        const [agent] = await t`select agent_name as name,tone,greeting,about,address,phone,delivery_info as "deliveryInfo",delivery_fee::float8 as "deliveryFee",free_delivery_over::float8 as "freeDeliveryOver",payment_info as "paymentInfo",extra_rules as "extraRules",handover_rule as "handoverRule",hours,health_rules as "healthRules",slot_minutes as "slotMinutes",slot_capacity as "slotCapacity",ai_model as model,ai_monthly_limit_usd::float8 as "monthlyLimitUsd",use_own_key as "useOwnKey" from agent_profiles where workspace_id=${wid}`;
+        const products = await t`select id,name,description,price::float8 as price,currency,stock_status as "stockStatus",kind,duration_minutes as "durationMinutes",unit,active from products_services where workspace_id=${wid} order by name limit 200`;
+        const faqs = await t`select id,question,answer from faqs where workspace_id=${wid} order by created_at limit 200`;
+        const [widget] = await t`select public_key as "publicKey",enabled,colour from chat_widgets where workspace_id=${wid} limit 1`;
+        const marks = await t`select item,done from onboarding_marks where workspace_id=${wid}`;
+        const markMap = Object.fromEntries(marks.map((m) => [m.item, m.done]));
+        const items = ["services", "prices", "faq", "logo", "brand_colour", "team_email", "channel_access", "payment_courier"];
+        return { ...v, agent: { name: v.workspace.businessName, timezone: v.workspace.timezone, currency: v.workspace.currency, ...(agent || {}), products, faqs }, widget: widget || { publicKey: v.workspace.subdomain, enabled: true, colour: null }, appUrl: "https://climeamai.meatnco.com", ai: { model: GEMINI_MODEL, limitUsd: agent?.monthlyLimitUsd || 10, spentUsd: v.aiCost || 0, inputTokens: 0, outputTokens: 0, calls: 0, useOwnKey: false, ownKeyHint: null, connected: Boolean(GEMINI_API_KEY), provider: GEMINI_API_KEY ? "gemini" : null, models: [{ key: GEMINI_MODEL, name: "Gemini 3.1 Flash-Lite" }] }, onboarding: items.map((item) => ({ item, done: markMap[item] || (item === "services" && products.length > 0) || (item === "faq" && faqs.length > 0), auto: ["services", "prices", "faq"].includes(item) })) };
+      });
+      if (!out) err(404, "not_found", "Workspace not found.");
+      return json(req, out); }
+
+    // ---------- Company Admin API: Overview, Customers, Billing, Requests, Customize, Audit, Setup ----------
+    const connectedState = () => ({ ai: Boolean(GEMINI_API_KEY), email: Boolean(Deno.env.get("EMAIL_PROVIDER_API_KEY")), payment: Boolean(Deno.env.get("STRIPE_SECRET_KEY") || Deno.env.get("PAYPAL_CLIENT_ID")), meta: Boolean(Deno.env.get("META_APP_ID")), worker: new Date().toISOString() });
+    const adminAlerts = (customers) => customers.flatMap((c) => {
+      const o = [], add = (type, level, text) => o.push({ type, level, text, workspaceId: c.workspace.id, businessName: c.workspace.businessName });
+      if (c.overdueInvoices) add("payment_failed", "high", "Payment has not arrived");
+      if (c.credits.remaining <= 0 && c.workspace.status !== "paused") add("credits_finished", "high", "All credits are used, the AI agent has stopped");
+      else if (c.credits.percentUsed >= 80) add("credits_low", "medium", c.credits.percentUsed + "% of credits used");
+      if (c.workspace.status === "trial") add("trial_ending", "medium", "Trial customer needs setup");
+      if (!/trial|paused/.test(c.workspace.status) && c.credits.walletUsd < 10) add("wallet_low", "medium", "WhatsApp wallet: $" + c.credits.walletUsd.toFixed(2));
+      (c.erp || []).forEach((e) => { if (e.status === "error") add("erp_error", "medium", e.system + " sync error"); });
+      if (c.tickets) add("support", "low", c.tickets + " open support question");
+      return o;
+    });
+    if ((path === "/api/admin/dashboard" || path === "/api/admin/customers") && method === "GET") {
+      requireAdmin(ctx);
+      const cacheHit = adminCache.get("dashboard:" + ctx.user.id); if (cacheHit && Date.now() - cacheHit.at < 5000) return json(req, cacheHit.data);
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const customers = (await WORKSPACE_SQL(t, null)).map(view).map((c) => { delete c.people; delete c.support; delete c.emails; delete c.invoices; delete c.alerts; return c; });
+        const auditLogs = await t`select a.action,a.created_at as at,coalesce(u.full_name,u.email) as actor,w.business_name as business,a.detail from audit_logs a left join users u on u.id=a.actor_user_id left join workspaces w on w.id=a.workspace_id order by a.created_at desc limit 10`;
+        const [enq] = await t`select count(*)::int as n from sales_enquiries where not handled`;
+        return { customers, auditLogs, enquiries: enq.n };
+      });
+      const sum = (f) => Math.round(out.customers.reduce((n, c) => n + f(c), 0) * 100) / 100;
+      const rank = { high: 0, medium: 1, low: 2 };
+      const payload = { dashboard: "company_admin", totals: { customers: out.customers.length, mrrUsd: sum((c) => c.workspace.status === "active" ? c.plan.priceUsdMonthly : 0), revenue: sum((c) => c.money.revenue), cost: sum((c) => c.money.cost), profit: sum((c) => c.money.profit), aiCost: sum((c) => c.aiCost), openAmount: sum((c) => c.openAmount), trials: out.customers.filter((c) => c.workspace.status === "trial").length }, enquiries: out.enquiries, alerts: adminAlerts(out.customers).sort((a, b) => rank[a.level] - rank[b.level]), auditLogs: out.auditLogs, connected: connectedState(), customers: out.customers }; adminCache.set("dashboard:" + ctx.user.id, { at: Date.now(), data: payload }); return json(req, payload);
+    }
+    if (path === "/api/admin/settings" && method === "GET") {
+      requireAdmin(ctx);
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const settingsRows = await t`select key,value from platform_settings where key in ('billing','billing_email','payoneer','schedule')`;
+        const map = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+        const coupons = await t`select code,percent_off::float8 as "percentOff",active from coupons order by code`;
+        const enquiries = await t`select id,name,email,business,message,handled,created_at as at from sales_enquiries order by created_at desc limit 100`;
+        const support = await t`select st.id,st.subject,st.body,st.status,st.created_at as at,w.business_name as business from support_tickets st join workspaces w on w.id=st.workspace_id order by st.created_at desc limit 100`;
+        const reported = await t`select pa.id,pa.status,pa.provider_id as reference,i.id as "invoiceId",i.number,i.amount::float8 as amount,i.currency,w.business_name as business,bp.billing_email as email from payment_attempts pa join invoices i on i.id=pa.invoice_id join workspaces w on w.id=pa.workspace_id left join billing_profiles bp on bp.workspace_id=w.id where pa.provider='payoneer' and pa.status in ('requested','reported') order by pa.created_at desc limit 50`;
+        return { map, coupons, enquiries, support, reported };
+      });
+      const billing = { fromName: "Climeam Billing", billingEmail: "billing@climeam.com", replyTo: "support@climeam.com", currency: "USD", taxLabel: "VAT", taxRate: 0, companyAddress: "", companyTaxId: "", paymentLink: "", footer: "Thank you for using Climeam.", fixedCostUsd: 3, paymentFeePercent: 5, ...(out.map.billing || {}) };
+      return json(req, { payments: { stripe: null, paypal: null, payoneer: out.map.payoneer || { on: false, link: "" }, webhooks: { stripe: "https://climeamai.meatnco.com/webhooks/stripe", paypal: "https://climeamai.meatnco.com/webhooks/paypal", events: { stripe: ["checkout.session.completed", "checkout.session.async_payment_succeeded"], paypal: ["CHECKOUT.ORDER.APPROVED", "PAYMENT.CAPTURE.COMPLETED"] } } }, reported: out.reported, billing, schedule: out.map.schedule || { invoiceDaysBefore: 3, reminderDaysBefore: 1, retryDays: [1, 3, 5], graceDays: 7 }, kinds: ["invoice", "reminder", "receipt", "payment_failed", "credit_low", "credit_finished", "renewal", "trial_ending", "paused", "cancellation", "reactivation"], coupons: out.coupons, ai: { hint: null, provider: GEMINI_API_KEY ? "gemini" : null, model: GEMINI_API_KEY ? GEMINI_MODEL : null, connected: Boolean(GEMINI_API_KEY) }, connected: connectedState(), enquiries: out.enquiries, support: out.support });
+    }
+    if (path === "/api/admin/settings/billing" && method === "PUT") {
+      requireAdmin(ctx);
+      const billing = { fromName: optText(body.fromName, 100) || "Climeam Billing", billingEmail: emailOf(body.billingEmail || "billing@climeam.com"), replyTo: body.replyTo ? emailOf(body.replyTo) : "", paymentLink: optText(body.paymentLink, 500) || "", currency: (optText(body.currency, 3) || "USD").toUpperCase(), taxLabel: ["VAT", "GST", "Tax"].includes(body.taxLabel) ? body.taxLabel : "VAT", taxRate: Math.min(100, Math.max(0, Number(body.taxRate) || 0)), companyTaxId: optText(body.companyTaxId, 100) || "", fixedCostUsd: Math.max(0, Number(body.fixedCostUsd) || 0), paymentFeePercent: Math.max(0, Number(body.paymentFeePercent) || 0), companyAddress: optText(body.companyAddress, 500) || "", footer: optText(body.footer, 500) || "" };
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { await t`insert into platform_settings(key,value,updated_by) values ('billing',${JSON.stringify(billing)}::jsonb,${ctx.user.id}) on conflict(key) do update set value=excluded.value,updated_by=excluded.updated_by,updated_at=now()`; await audit(t, ctx, "billing_settings_changed"); });
+      return json(req, { ok: true, billing });
+    }
+    if (path === "/api/admin/test-email" && method === "POST") { requireAdmin(ctx); return json(req, { error: "not_connected", message: "Email service is not connected yet. No test email was sent." }, 501); }
+    if (path === "/api/admin/payments/payoneer" && method === "PUT") {
+      requireAdmin(ctx); const value = { on: Boolean(body.on), link: optText(body.link, 500) || "" };
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { await t`insert into platform_settings(key,value,updated_by) values ('payoneer',${JSON.stringify(value)}::jsonb,${ctx.user.id}) on conflict(key) do update set value=excluded.value,updated_by=excluded.updated_by,updated_at=now()`; await audit(t, ctx, "payoneer_settings_changed", null, { on: value.on }); });
+      return json(req, { ok: true, payoneer: value });
+    }
+    const payRoute = path.match(/^\/api\/admin\/payments\/(stripe|paypal)$/);
+    if (payRoute && (method === "PUT" || method === "DELETE")) { requireAdmin(ctx); return json(req, { error: "not_connected", message: payRoute[1] + " is not connected in the pilot API yet. No key was saved." }, 501); }
+    if (path === "/api/admin/ai-key" && (method === "PUT" || method === "DELETE")) { requireAdmin(ctx); return json(req, { error: "not_connected", message: "Gemini is connected from Supabase secret. Claude key saving is not connected in pilot API." }, 501); }
+    if (path === "/api/admin/coupons" && method === "POST") {
+      requireAdmin(ctx); const code = text(body.code, 3, 30, "code").toUpperCase(); const percentOff = Number(body.percentOff);
+      if (!/^[A-Z0-9_-]{3,30}$/.test(code)) err(400, "invalid_input", "Use capital letters and numbers.", { code: "Use capital letters and numbers." });
+      if (!(percentOff >= 1 && percentOff <= 100)) err(400, "invalid_input", "Enter 1 to 100.", { percentOff: "Enter 1 to 100." });
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { await t`insert into coupons(code,percent_off,active,created_by) values (${code},${percentOff},true,${ctx.user.id}) on conflict(code) do update set percent_off=excluded.percent_off,active=true`; await audit(t, ctx, "coupon_saved", null, { code, percentOff }); });
+      return json(req, { ok: true }, 201);
+    }
+    const couponRoute = path.match(/^\/api\/admin\/coupons\/(.+)$/);
+    if (couponRoute && method === "PUT") { requireAdmin(ctx); const code = decodeURIComponent(couponRoute[1]).toUpperCase();
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { await t`update coupons set active=${Boolean(body.active)} where code=${code}`; await audit(t, ctx, "coupon_changed", null, { code, active: Boolean(body.active) }); });
+      return json(req, { ok: true }); }
+    const enqRoute = path.match(/^\/api\/admin\/enquiries\/([0-9a-f-]{36})$/i);
+    if (enqRoute && method === "PATCH") { requireAdmin(ctx);
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { await t`update sales_enquiries set handled=${Boolean(body.handled)} where id=${enqRoute[1]}`; await audit(t, ctx, "enquiry_changed", null, { id: enqRoute[1], handled: Boolean(body.handled) }); });
+      return json(req, { ok: true }); }
+    const supRoute = path.match(/^\/api\/admin\/support\/([0-9a-f-]{36})$/i);
+    if (supRoute && method === "PATCH") { requireAdmin(ctx); const status = body.status === "closed" ? "closed" : "open";
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { const [r] = await t`update support_tickets set status=${status},updated_at=now() where id=${supRoute[1]} returning workspace_id`; if (!r) err(404, "not_found", "Support question not found."); await audit(t, ctx, "support_changed", r.workspace_id, { id: supRoute[1], status }); });
+      return json(req, { ok: true }); }
+    if (path === "/api/admin/customize" && method === "GET") {
+      requireAdmin(ctx); const scope = url.searchParams.get("scope") === "site" ? "site" : "client"; const ws = url.searchParams.get("workspaceId");
+      if (ws && !/^[0-9a-f-]{36}$/i.test(ws)) err(400, "invalid_input", "Check workspaceId.");
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const rows = ws ? await t`select id,value,created_at as at from customizations where scope=${scope} and workspace_id=${ws} order by id desc limit 30` : await t`select id,value,created_at as at from customizations where scope=${scope} and workspace_id is null order by id desc limit 30`;
+        const everybody = ws ? await t`select value from customizations where scope=${scope} and workspace_id is null order by id desc limit 1` : [];
+        return { version: rows[0] ? String(rows[0].id) : "0", value: rows[0]?.value || {}, everybody: everybody[0]?.value || {}, history: rows.map((r) => ({ id: String(r.id), at: r.at, by: "Climeam staff" })) };
+      });
+      return json(req, out);
+    }
+    if (path === "/api/admin/customize" && method === "PUT") {
+      requireAdmin(ctx); const scope = body.scope === "site" ? "site" : "client"; const ws = scope === "site" ? null : (body.workspaceId || null);
+      if (ws && !/^[0-9a-f-]{36}$/i.test(ws)) err(400, "invalid_input", "Check workspaceId.");
+      if (!body.value || typeof body.value !== "object" || Array.isArray(body.value) || JSON.stringify(body.value).length > 200000) err(400, "invalid_input", "Check customization value.");
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const [r] = await t`insert into customizations(scope,workspace_id,value,created_by) values (${scope},${ws},${JSON.stringify(body.value)}::jsonb,${ctx.user.id}) returning id`;
+        await audit(t, ctx, "customize_published", ws, { scope, version: String(r.id) }); return { ok: true, version: String(r.id) };
+      });
+      return json(req, out);
+    }
+    if (path === "/api/admin/customize/restore" && method === "POST") {
+      requireAdmin(ctx); const scope = body.scope === "site" ? "site" : "client"; const ws = scope === "site" ? null : (body.workspaceId || null); const version = String(body.version || "0");
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        let value = {};
+        if (version !== "0") { const [r] = await t`select value from customizations where id=${Number(version)} and scope=${scope} and workspace_id is not distinct from ${ws}`; if (!r) err(404, "not_found", "Version not found."); value = r.value; }
+        const [r] = await t`insert into customizations(scope,workspace_id,value,created_by) values (${scope},${ws},${JSON.stringify(value)}::jsonb,${ctx.user.id}) returning id`;
+        await audit(t, ctx, "customize_restored", ws, { scope, fromVersion: version, version: String(r.id) }); return { ok: true, version: String(r.id) };
+      });
+      return json(req, out);
+    }
+    const langRoute = path.match(/^\/api\/admin\/languages\/([a-z]{2})$/);
+    if (langRoute && method === "GET") { requireAdmin(ctx);
+      const translations = await tx({ companyAdmin: true, userId: ctx.user.id }, (t) => t`select source,target from translations where language_code=${langRoute[1]} order by source limit 500`);
+      return json(req, { translations }); }
+    if (langRoute && method === "PUT") { requireAdmin(ctx); const source = text(body.source, 1, 2000, "source"); const target = optText(body.target, 2000);
+      await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => { await t`insert into languages(code,enabled,updated_by) values (${langRoute[1]},true,${ctx.user.id}) on conflict(code) do update set updated_by=excluded.updated_by,updated_at=now()`;
+        if (target) await t`insert into translations(language_code,source,target,updated_by) values (${langRoute[1]},${source},${target},${ctx.user.id}) on conflict(language_code,source) do update set target=excluded.target,updated_by=excluded.updated_by,updated_at=now()`;
+        else await t`delete from translations where language_code=${langRoute[1]} and source=${source}`;
+        await audit(t, ctx, "translation_changed", null, { language: langRoute[1] }); });
+      return json(req, { ok: true }); }
+    if (path === "/api/admin/password-reset-link" && method === "POST") {
+      requireAdmin(ctx); const mail = emailOf(body.email); const token = b64(crypto.getRandomValues(new Uint8Array(32))); const hash = await sha256hex(token);
+      const out = await system(async (t) => { const [u] = await t`select id,email from users where email=${mail} and disabled_at is null`; if (!u) err(404, "not_found", "Account not found.");
+        await t`update one_time_links set used_at=now() where user_id=${u.id} and kind='password_reset' and used_at is null`;
+        const [l] = await t`insert into one_time_links(token_hash,kind,user_id,created_by,expires_at) values (decode(${hash},'hex'),'password_reset',${u.id},${ctx.user.id},now()+interval '24 hours') returning expires_at`;
+        await audit(t, ctx, "password_reset_link_created", null, { userId: u.id }); return { email: u.email, expiresAt: l.expires_at }; });
+      return json(req, { ok: true, ...out, link: "https://climeamai.meatnco.com/#link=" + token }, 201);
+    }
+    if (path === "/api/admin/visit/end" && method === "POST") { requireAdmin(ctx);
+      const out = await system(async (t) => { const [s] = await t`select visit_workspace_id from sessions where id=${ctx.sessionId}`; await t`update sessions set visit_workspace_id=null,visit_until=null,workspace_id=null where id=${ctx.sessionId}`; await audit(t, ctx, "staff_visit_ended", s?.visit_workspace_id || null); return { workspaceId: s?.visit_workspace_id || null }; });
+      return json(req, { ok: true, ...out }); }
+    const invAction = path.match(/^\/api\/admin\/invoices\/([0-9a-f-]{36})\/(paid|resend|void|refund)$/i);
+    if (invAction && method === "POST") { requireAdmin(ctx); const action = invAction[2];
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const [inv] = await t`select * from invoices where id=${invAction[1]} for update`; if (!inv) err(404, "not_found", "Invoice not found.");
+        if (action === "paid") { await t`update invoices set status='paid',paid_at=now() where id=${inv.id}`; await t`update workspaces set status='active',updated_at=now() where id=${inv.workspace_id} and status in ('past_due','paused')`; await t`insert into payments(workspace_id,invoice_id,provider,amount,currency,status) values (${inv.workspace_id},${inv.id},'manual',${inv.amount},${inv.currency || "USD"},'succeeded')`; }
+        if (action === "void") await t`update invoices set status='void' where id=${inv.id}`;
+        if (action === "refund") { if (!optText(body.note, 1000)) err(400, "invalid_input", "Write why the money goes back.", { note: "Write why the money goes back." }); await t`update invoices set status='refunded',note=${optText(body.note, 1000)} where id=${inv.id}`; }
+        if (action === "resend") { const [bp] = await t`select billing_email from billing_profiles where workspace_id=${inv.workspace_id}`; await t`insert into emails(workspace_id,sender,kind,to_email,subject,html,body_text,status,error) values (${inv.workspace_id},'climeam','invoice',${bp?.billing_email || ctx.user.email},${"Invoice " + (inv.number || inv.id)},'',${"Invoice " + (inv.number || "") + " amount " + inv.amount},'not_connected','Email service not connected')`; }
+        await audit(t, ctx, "invoice_" + action, inv.workspace_id, { invoiceId: inv.id, number: inv.number }); return { ok: true, status: action === "resend" ? "not_connected" : action };
+      });
+      return json(req, out); }
+    const adminWs = path.match(/^\/api\/admin\/workspaces\/([0-9a-f-]{36})(?:\/([a-z-]+))?$/i);
+    if (adminWs && method === "GET" && !adminWs[2]) {
+      requireAdmin(ctx);
+      const out = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const v = await workspaceView(t, adminWs[1]); if (!v) return null;
+        v.people = await t`select coalesce(u.full_name,u.email) as name,u.email,m.role,(u.mfa_enabled_at is not null) as "mfaEnabled" from team_members m join users u on u.id=m.user_id where m.workspace_id=${adminWs[1]} order by m.created_at`;
+        v.support = await t`select id,subject,body,status,created_at as at from support_tickets where workspace_id=${adminWs[1]} order by created_at desc limit 50`;
+        v.invoices = await t`select id,number,coalesce(lines,'[]'::jsonb) as items,amount::float8 as total,due_at as "dueDate",status from invoices where workspace_id=${adminWs[1]} order by created_at desc limit 50`;
+        v.emails = await t`select kind,to_email as to,status,created_at as at from emails where workspace_id=${adminWs[1]} and sender='climeam' order by created_at desc limit 50`;
+        v.alerts = adminAlerts([v]); return v;
+      });
+      if (!out) err(404, "not_found", "Customer not found.");
+      return json(req, out);
+    }
+    if (adminWs && adminWs[2]) {
+      requireAdmin(ctx); const wid = adminWs[1], action = adminWs[2];
+      const result = await tx({ companyAdmin: true, userId: ctx.user.id }, async (t) => {
+        const [exists] = await t`select id from workspaces where id=${wid}`; if (!exists) err(404, "not_found", "Customer not found.");
+        if (action === "service-access" && method === "PATCH") {
+          const services = body.services || {}; for (const [service, allowed] of Object.entries(services)) { if (!SERVICE_KEYS.includes(service) || typeof allowed !== "boolean") err(400, "invalid_input", "Check service access.");
+            await t`insert into service_access(workspace_id,service_key,allowed,source,changed_by) values (${wid},${service},${allowed},'admin_override',${ctx.user.id}) on conflict (workspace_id,service_key) do update set allowed=excluded.allowed,source='admin_override',changed_by=excluded.changed_by,updated_at=now()`; }
+          await audit(t, ctx, "service_access_changed", wid, services);
+        } else if (action === "services" && method === "PATCH") {
+          if (!SERVICE_KEYS.includes(body.service) || typeof body.allowed !== "boolean") err(400, "invalid_input", "Choose a service and allowed true or false.");
+          await t`insert into service_access(workspace_id,service_key,allowed,source,changed_by) values (${wid},${body.service},${body.allowed},'admin_override',${ctx.user.id}) on conflict (workspace_id,service_key) do update set allowed=excluded.allowed,source='admin_override',changed_by=excluded.changed_by,updated_at=now()`;
+          await audit(t, ctx, "service_access_changed", wid, { service: body.service, allowed: body.allowed });
+        } else if (action === "credits" && (method === "POST" || method === "PATCH")) {
+          const add = Number(body.addConversations ?? body.addCredits ?? 0), wallet = Number(body.walletTopUpUsd ?? 0), limit = body.conversationLimit;
+          if (!add && !wallet && limit === undefined) err(400, "invalid_input", "Enter an amount to add.");
+          const [led] = await t`select id from usage_ledger where workspace_id=${wid} order by period_start desc limit 1 for update`; if (!led) err(404, "not_found", "No credit ledger for this customer.");
+          if (limit !== undefined) await t`update usage_ledger set conversation_limit=${Math.max(0, Math.floor(Number(limit) || 0))},updated_at=now() where id=${led.id}`;
+          if (add) await t`update usage_ledger set conversation_limit=conversation_limit+${Math.floor(add)},updated_at=now() where id=${led.id}`;
+          if (wallet) { await t`update usage_ledger set wallet_balance_usd=wallet_balance_usd+${wallet},updated_at=now() where id=${led.id}`; await t`insert into wallet_transactions(workspace_id,amount_usd,kind,note,created_by) values (${wid},${wallet},'top_up','Admin wallet top-up',${ctx.user.id})`.catch(() => {}); }
+          await audit(t, ctx, "credits_changed", wid, { addConversations: add || null, walletTopUpUsd: wallet || null, conversationLimit: limit ?? null });
+        } else if (action === "limits" && method === "PATCH") {
+          await t`update workspaces set crm_level_override=${["simple", "standard", "advanced"].includes(body.crmLevel) ? body.crmLevel : null},team_seats_override=${body.teamSeats ? Math.max(1, Math.floor(Number(body.teamSeats))) : null},admin_note=${optText(body.note, 2000)},updated_at=now() where id=${wid}`;
+          if (body.conversationLimit !== undefined) await t`update usage_ledger set conversation_limit=${Math.max(0, Math.floor(Number(body.conversationLimit) || 0))},updated_at=now() where id=(select id from usage_ledger where workspace_id=${wid} order by period_start desc limit 1)`;
+          await audit(t, ctx, "limits_changed", wid, { crmLevel: body.crmLevel || null, teamSeats: body.teamSeats || null, conversationLimit: body.conversationLimit ?? null, aiLimitUsd: body.aiLimitUsd ?? null });
+        } else if (action === "plan" && method === "PATCH") {
+          if (!PLANS[body.planKey]) err(400, "invalid_input", "Check plan.");
+          const [old] = await t`select plan_key from workspaces where id=${wid}`; const [np] = await t`select conversations_per_month from plans where key=${body.planKey}`; const [op] = await t`select conversations_per_month from plans where key=${old.plan_key}`;
+          await t`update workspaces set plan_key=${body.planKey},updated_at=now() where id=${wid}`; await t`update subscriptions set plan_key=${body.planKey},updated_at=now() where id=(select id from subscriptions where workspace_id=${wid} order by created_at desc limit 1)`;
+          await t`update usage_ledger set conversation_limit=greatest(0,conversation_limit+${np.conversations_per_month - op.conversations_per_month}),updated_at=now() where id=(select id from usage_ledger where workspace_id=${wid} order by period_start desc limit 1)`;
+          await audit(t, ctx, "plan_changed", wid, { from: old.plan_key, to: body.planKey });
+        } else if (action === "status" && method === "PATCH") {
+          if (!["trial", "active", "past_due", "paused", "cancelled"].includes(body.status)) err(400, "invalid_input", "Check status.");
+          await t`update workspaces set status=${body.status},updated_at=now() where id=${wid}`; await audit(t, ctx, "status_changed", wid, { status: body.status });
+        } else if (action === "billing" && method === "PATCH") {
+          await t`insert into billing_profiles(workspace_id) values (${wid}) on conflict(workspace_id) do nothing`;
+          if ("autoBilling" in body) await t`update billing_profiles set auto_billing=${Boolean(body.autoBilling)},updated_at=now() where workspace_id=${wid}`;
+          if ("couponCode" in body) { const code = body.couponCode ? String(body.couponCode).toUpperCase() : null; if (code) { const [c] = await t`select code from coupons where code=${code} and active`; if (!c) err(400, "invalid_input", "This coupon does not exist.", { couponCode: "This coupon does not exist." }); } await t`update billing_profiles set coupon_code=${code},updated_at=now() where workspace_id=${wid}`; }
+          await audit(t, ctx, "billing_changed", wid, body);
+        } else if (action === "invoices" && method === "POST") {
+          const title = text(body.title, 1, 160, "title"); const amount = money(body.amount);
+          const [seq] = await t`select nextval('platform_invoice_number') as n`; const number = "CLM-" + seq.n;
+          const [inv] = await t`insert into invoices(workspace_id,number,kind,lines,subtotal,amount,currency,status,issued_at,due_at) values (${wid},${number},'other',${JSON.stringify([{ name: title, amount }])}::jsonb,${amount},${amount},'USD','open',now(),now()+interval '7 days') returning id,number,amount::float8 as total,status,due_at as "dueDate"`;
+          await audit(t, ctx, "invoice_created", wid, { number, amount }); return { ok: true, invoice: inv };
+        } else if (action === "details" && method === "PATCH") {
+          const industry = optText(body.industry, 40); let zone = "UTC"; try { new Intl.DateTimeFormat("en", { timeZone: body.timezone || "UTC" }); zone = body.timezone || "UTC"; } catch {}
+          await t`update workspaces set business_name=${text(body.businessName, 1, 100, "businessName")},industry=${industry},currency=${(optText(body.currency, 3) || "USD").toUpperCase()},timezone=${zone},updated_at=now() where id=${wid}`;
+          await audit(t, ctx, "business_details_changed", wid, { businessName: body.businessName, industry, currency: body.currency, timezone: zone });
+        } else if (action === "visit" && method === "POST") {
+          await t`update sessions set workspace_id=${wid},visit_workspace_id=${wid},visit_until=now()+interval '1 hour' where id=${ctx.sessionId}`;
+          await audit(t, ctx, "staff_visit_started", wid, { reason: optText(body.reason, 200) }); return { ok: true, workspaceId: wid };
+        } else err(404, "not_found", "Admin action not found.");
+        return await workspaceView(t, wid);
+      });
+      return json(req, result?.ok ? result : { ok: true, ...(result || {}) });
+    }
+
+    if (path === "/api/crm/contacts" && method === "GET") {
+      requireWorkspace(ctx);
+      const [limit, offset] = page(url);
+      const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+      const out = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, async (t) => {
+        const contacts = await t`select id,name,phone,email,channel,stage,assigned_to as "assignedTo",notes,address,last_contact_at as "lastContactAt",created_at as "createdAt",updated_at as "updatedAt"
+          from contacts where workspace_id=${ctx.workspaceId} and (${q}='' or name ilike ${"%" + q + "%"} or phone ilike ${"%" + q + "%"} or email ilike ${"%" + q + "%"})
+          order by created_at desc, id limit ${limit} offset ${offset}`;
+        const [n] = await t`select count(*)::int as n from contacts where workspace_id=${ctx.workspaceId}`;
+        return { contacts, total: n.n };
+      });
+      return json(req, out);
+    }
+    if (path === "/api/crm/contacts" && method === "POST") {
+      requireWorkspace(ctx, true);
+      const name = text(body.name, 1, 120, "name");
+      const stage = ["new","contacted","booked","ordered","won","lost"].includes(body.stage) ? body.stage : "new";
+      const contact = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, async (t) => {
+        const [c] = await t`insert into contacts(workspace_id,name,phone,email,channel,stage,notes,address)
+          values (${ctx.workspaceId},${name},${optText(body.phone, 40)},${optText(body.email, 200)},${optText(body.channel, 40)},${stage},${optText(body.notes, 2000)},${optText(body.address, 300)})
+          returning id,name,phone,email,channel,stage,created_at as "createdAt"`;
+        await audit(t, ctx, "contact_created", ctx.workspaceId, { contactId: c.id });
+        return c;
+      });
+      return json(req, { contact }, 201);
+    }
+
+    // Admin creates one-time password setup/reset link. Token returned once to admin only.
+    const resetReq=path.match(/^\/api\/admin\/users\/([0-9a-f-]{36})\/password-reset-link$/i);
+    if(resetReq&&method==='POST'){ requireAdmin(ctx); const token=b64(crypto.getRandomValues(new Uint8Array(32))); const hash=await sha256hex(token);
+      const out=await system(async(t)=>{ const [u]=await t`select id,email from users where id=${resetReq[1]} and disabled_at is null`; if(!u) err(404,'not_found','User not found.');
+        await t`update one_time_links set used_at=now() where user_id=${u.id} and kind='password_reset' and used_at is null`;
+        const [l]=await t`insert into one_time_links(token_hash,kind,user_id,created_by,expires_at) values (decode(${hash},'hex'),'password_reset',${u.id},${ctx.user.id},now()+interval '24 hours') returning expires_at`;
+        await audit(t,ctx,'password_reset_link_created',null,{userId:u.id}); return {email:u.email,expiresAt:l.expires_at}; });
+      return json(req,{ok:true,...out,resetToken:token,resetPath:'/#link='+token,link:'https://climeamai.meatnco.com/#link='+token,note:'Show this link to the user through a safe channel. It works once and expires in 24 hours.'},201); }
+    if(path==='/api/auth/link/check'&&method==='POST'){ const token=text(body.token,20,200,'token'); const hash=await sha256hex(token);
+      const rows=await system(t=>t`select l.kind,u.email,l.expires_at from one_time_links l join users u on u.id=l.user_id where l.token_hash=decode(${hash},'hex') and l.kind='password_reset' and l.used_at is null and l.expires_at>now() and u.disabled_at is null`);
+      if(!rows[0]) err(400,'invalid_reset_token','This password link is invalid or expired.');
+      return json(req,{ok:true,kind:rows[0].kind,email:rows[0].email,expiresAt:rows[0].expires_at}); }
+    if((path==='/api/auth/password-reset'||path==='/api/auth/link/use')&&method==='POST'){ const token=text(body.token,20,200,'token'); const pw=text(body.newPassword||body.password,1,128,'password'); const hash=await sha256hex(token);
+      const rows=await system(t=>t`select l.id,l.user_id,u.email from one_time_links l join users u on u.id=l.user_id where l.token_hash=decode(${hash},'hex') and l.kind='password_reset' and l.used_at is null and l.expires_at>now() and u.disabled_at is null`);
+      if(!rows[0]) err(400,'invalid_reset_token','This password link is invalid or expired.'); checkPassword(pw,rows[0].email); const pwHash=await hashPassword(pw);
+      await system(async(t)=>{ await t`update users set password_hash=${pwHash},password_changed_at=now(),updated_at=now() where id=${rows[0].user_id}`; await t`update one_time_links set used_at=now() where id=${rows[0].id}`; await t`delete from sessions where user_id=${rows[0].user_id}`; await audit(t,{user:{id:rows[0].user_id}},'password_reset_completed'); });
+      return json(req,{ok:true,next:'sign_in',message:'Password changed. Please sign in.'}); }
+    if(path==='/api/auth/password/change'&&method==='POST'){ requireUser(ctx); const cur=text(body.currentPassword,1,128,'currentPassword'); const pw=text(body.newPassword,1,128,'newPassword'); checkPassword(pw,ctx.user.email);
+      const rows=await system(t=>t`select password_hash from users where id=${ctx.user.id}`); if(!await verifyPassword(rows[0]?.password_hash,cur)) err(403,'wrong_password','Current password is not correct.');
+      const pwHash=await hashPassword(pw); await system(async(t)=>{ await t`update users set password_hash=${pwHash},password_changed_at=now(),updated_at=now() where id=${ctx.user.id}`; await t`delete from sessions where user_id=${ctx.user.id} and id<>${ctx.sessionId}`; await audit(t,ctx,'password_changed'); }); return json(req,{ok:true}); }
+
+    if(path==='/api/bookings'&&method==='GET'){ requireWorkspace(ctx); const [limit,offset]=page(url);
+      const bookings=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},t=>t`select b.id,b.reference,b.contact_id as "contactId",c.name,c.phone,b.service_name as "serviceName",b.staff_name as "staffName",b.starts_at as "startsAt",b.ends_at as "endsAt",b.status,b.source_channel as source,b.party_size as "partySize",b.notes,b.created_at as "createdAt" from bookings b left join contacts c on c.id=b.contact_id where b.workspace_id=${ctx.workspaceId} order by b.starts_at desc limit ${limit} offset ${offset}`);
+      return json(req,{bookings}); }
+    if(path==='/api/bookings'&&method==='POST'){ requireWorkspace(ctx,true); const starts=new Date(body.startsAt); if(isNaN(starts)) err(400,'invalid_input','Check startsAt.',{startsAt:'Use a valid date and time.'});
+      const mins=Math.min(1440,Math.max(5,Number(body.durationMinutes)||60)); const ends=body.endsAt?new Date(body.endsAt):new Date(starts.getTime()+mins*60000); if(isNaN(ends)||ends<=starts) err(400,'invalid_input','Check endsAt.');
+      const status=['confirmed','rescheduled','cancelled','completed','no_show'].includes(body.status)?body.status:'confirmed';
+      const booking=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{ const contact=await ensureContact(t,ctx.workspaceId,body); const ref=await nextRef(t,ctx.workspaceId,'booking','BK');
+        const [b]=await t`insert into bookings(workspace_id,contact_id,service_name,staff_name,starts_at,ends_at,status,source_channel,notes,reference,party_size,reminder_at) values (${ctx.workspaceId},${contact?.id||null},${optText(body.serviceName,160)},${optText(body.staffName,120)},${starts.toISOString()},${ends.toISOString()},${status},${optText(body.sourceChannel,40)||'manual'},${optText(body.notes,2000)},${ref},${Number.isInteger(body.partySize)?body.partySize:null},${new Date(starts.getTime()-86400000).toISOString()}) returning id,reference,contact_id as "contactId",service_name as "serviceName",starts_at as "startsAt",ends_at as "endsAt",status,created_at as "createdAt"`;
+        if(contact) await t`update contacts set stage='booked',last_contact_at=now() where id=${contact.id}`; await audit(t,ctx,'booking_created',ctx.workspaceId,{bookingId:b.id,reference:ref}); return b; });
+      return json(req,{booking},201); }
+
+    if(path==='/api/orders'&&method==='POST'){ requireWorkspace(ctx,true); const items=itemsOf(body); const subtotal=items.reduce((n,x)=>n+x.quantity*x.unitPrice,0); const discount=money(body.discount??0,'discount'); const delivery=money(body.deliveryCharge??0,'deliveryCharge'); const tax=money(body.tax??0,'tax'); const total=Math.max(0,subtotal-discount+delivery+tax);
+      const order=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{ const contact=await ensureContact(t,ctx.workspaceId,body); const ref=await nextRef(t,ctx.workspaceId,'order','ORD');
+        const [o]=await t`insert into orders(workspace_id,contact_id,source_channel,status,subtotal,delivery_charge,total,currency,payment_status,delivery_address,reference,discount,tax,notes,payment_method) values (${ctx.workspaceId},${contact?.id||null},${optText(body.sourceChannel,40)||'manual'},${optText(body.status,40)||'new'},${subtotal},${delivery},${total},${optText(body.currency,10)||'USD'},${optText(body.paymentStatus,40)||'unpaid'},${optText(body.deliveryAddress||body.address,300)||contact?.address||null},${ref},${discount},${tax},${optText(body.notes,2000)},${optText(body.paymentMethod,60)}) returning id,reference,contact_id as "contactId",status,subtotal::float8 as subtotal,delivery_charge::float8 as "deliveryCharge",discount::float8 as discount,tax::float8 as tax,total::float8 as total,currency,payment_status as "paymentStatus",created_at as "createdAt"`;
+        for(const x of items) await t`insert into order_items(order_id,product_id,name,quantity,unit_price,workspace_id) values (${o.id},${x.productId},${x.name},${x.quantity},${x.unitPrice},${ctx.workspaceId})`;
+        if(contact) await t`update contacts set stage='ordered',last_contact_at=now() where id=${contact.id}`; await audit(t,ctx,'order_created',ctx.workspaceId,{orderId:o.id,reference:ref,total}); return {...o,items}; });
+      return json(req,{order},201); }
+
+    if(path==='/api/invoices'&&method==='POST'){ requireWorkspace(ctx,true); const items=itemsOf(body); const subtotal=items.reduce((n,x)=>n+x.quantity*x.unitPrice,0); const discount=money(body.discount??0,'discount'); const delivery=money(body.deliveryCharge??0,'deliveryCharge'); const taxRate=Number(body.taxRate??0); if(!Number.isFinite(taxRate)||taxRate<0||taxRate>100) err(400,'invalid_input','Check taxRate.'); const taxAmount=Math.round(Math.max(0,subtotal-discount)*taxRate)/100; const total=Math.max(0,subtotal-discount+taxAmount+delivery); const paid=money(body.paidAmount??0,'paidAmount'); const status=paid>=total&&total>0?'paid':paid>0?'partially_paid':(['draft','sent','cancelled'].includes(body.status)?body.status:'draft');
+      const invoice=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{ const contact=await ensureContact(t,ctx.workspaceId,body); const [set]=await t`select prefix,due_days from invoice_settings where workspace_id=${ctx.workspaceId}`; const ref=await nextRef(t,ctx.workspaceId,'invoice',set?.prefix||'INV'); const dueDays=Number.isInteger(body.dueDays)?body.dueDays:(set?.due_days??7);
+        const [inv]=await t`insert into customer_invoices(workspace_id,number,contact_id,order_id,booking_id,customer_name,phone,email,address,currency,subtotal,discount,tax_label,tax_rate,tax_amount,delivery_charge,total,paid_amount,status,due_date,notes,created_by) values (${ctx.workspaceId},${ref},${contact?.id||null},${/^[0-9a-f-]{36}$/i.test(body.orderId||'')?body.orderId:null},${/^[0-9a-f-]{36}$/i.test(body.bookingId||'')?body.bookingId:null},${text(body.customerName||contact?.name||'Customer',1,120,'customerName')},${optText(body.phone,40)||contact?.phone||null},${optText(body.email,200)||contact?.email||null},${optText(body.address,300)||contact?.address||null},${optText(body.currency,10)||'USD'},${subtotal},${discount},${optText(body.taxLabel,40)||'Tax'},${taxRate},${taxAmount},${delivery},${total},${paid},${status},${new Date(Date.now()+dueDays*86400000).toISOString().slice(0,10)},${optText(body.notes,2000)},${ctx.user.id}) returning id,number,contact_id as "contactId",order_id as "orderId",customer_name as "customerName",currency,subtotal::float8 as subtotal,discount::float8 as discount,tax_amount::float8 as "taxAmount",delivery_charge::float8 as "deliveryCharge",total::float8 as total,paid_amount::float8 as "paidAmount",(total-paid_amount)::float8 as "dueAmount",status,issue_date as "issueDate",due_date as "dueDate",created_at as "createdAt"`;
+        let pos=1; for(const x of items) await t`insert into customer_invoice_items(workspace_id,invoice_id,position,name,quantity,unit_price) values (${ctx.workspaceId},${inv.id},${pos++},${x.name},${x.quantity},${x.unitPrice})`;
+        await audit(t,ctx,'customer_invoice_created',ctx.workspaceId,{invoiceId:inv.id,number:ref,total}); return {...inv,items}; });
+      return json(req,{invoice},201); }
+
+    if(path==='/api/website-chat/session'&&method==='POST'){ const key=text(body.publicKey||body.subdomain||body.workspaceId,3,100,'publicKey');
+      const out=await tx({companyAdmin:true},async(t)=>{ const [w]=await t`select w.id,w.business_name,w.subdomain,w.status,w.auto_reply_enabled,coalesce(cw.enabled,true) as widget_enabled from workspaces w left join chat_widgets cw on cw.workspace_id=w.id where cw.public_key=${key} or w.subdomain=${key} or w.id::text=${key} limit 1`;
+        if(!w||w.status==='suspended'||!w.widget_enabled) err(404,'widget_not_found','Website chat is not available for this business.');
+        const contact=await ensureContact(t,w.id,{...body,channel:'website'}); const [conv]=await t`insert into conversations(workspace_id,contact_id,channel,status,last_message_at) values (${w.id},${contact?.id||null},'website','open',now()) returning id`;
+        const token=b64(crypto.getRandomValues(new Uint8Array(32))); const hash=await sha256hex(token);
+        await t`insert into chat_visitors(workspace_id,conversation_id,token_hash,origin,expires_at) values (${w.id},${conv.id},decode(${hash},'hex'),${optText(req.headers.get('origin'),200)},now()+interval '30 days')`;
+        const [p]=await t`select greeting from agent_profiles where workspace_id=${w.id}`; const greeting=p?.greeting||'Hello. How can we help you today?';
+        await t`insert into messages(workspace_id,conversation_id,sender_type,body,ai_decision,delivery) values (${w.id},${conv.id},'ai',${greeting},'greeting','sent')`;
+        return {workspaceId:w.id,businessName:w.business_name,conversationId:conv.id,visitorToken:token,greeting,aiProvider:GEMINI_API_KEY?'gemini':'rule_based',aiModel:GEMINI_API_KEY?GEMINI_MODEL:null}; });
+      return json(req,out,201); }
+    if(path==='/api/website-chat/message'&&method==='POST'){ const token=text(body.visitorToken,20,200,'visitorToken'); const msg=text(body.message,1,4000,'message'); const hash=await sha256hex(token);
+      const ctx=await tx({companyAdmin:true},async(t)=>{ const [v]=await t`select cv.workspace_id,cv.conversation_id,w.business_name,w.auto_reply_enabled from chat_visitors cv join workspaces w on w.id=cv.workspace_id where cv.token_hash=decode(${hash},'hex') and cv.expires_at>now()`;
+        if(!v) err(401,'invalid_visitor_token','Chat session expired. Please start again.');
+        const faqs=await t`select question,answer from faqs where workspace_id=${v.workspace_id} limit 100`;
+        const products=await t`select name,description,price,currency,stock_status,kind,duration_minutes,unit from products_services where workspace_id=${v.workspace_id} and active order by name limit 100`;
+        const [profile]=await t`select agent_name,tone,about,address,phone,delivery_info,delivery_fee,free_delivery_over,payment_info,extra_rules,handover_rule,hours,health_rules from agent_profiles where workspace_id=${v.workspace_id}`;
+        const documents=await t`select title,extracted_text from knowledge_documents where workspace_id=${v.workspace_id} and status='ready' order by updated_at desc limit 10`.catch(()=>[]);
+        const history=await t`select sender_type,body from messages where workspace_id=${v.workspace_id} and conversation_id=${v.conversation_id} order by created_at desc limit 10`;
+        await t`insert into messages(workspace_id,conversation_id,sender_type,body,delivery) values (${v.workspace_id},${v.conversation_id},'customer',${msg},'sent')`;
+        return {workspaceId:v.workspace_id,conversationId:v.conversation_id,businessName:v.business_name,autoReply:v.auto_reply_enabled,faqs,products,profile:profile||null,documents,history:history.reverse()}; });
+      let result=null, provider='rule_based', note='No Gemini API key is connected yet, so this reply used workspace FAQ, products and rules.';
+      if(ctx.autoReply!==false){
+        try { result=await geminiReply(ctx,msg); if(result){ provider='gemini'; note='Reply generated by Gemini from workspace business information.'; } }
+        catch(e){ console.error('Gemini fallback', String(e?.message||e).slice(0,120)); note='Gemini was unavailable, so this reply used workspace FAQ, products and rules.'; }
+      }
+      if(!result) result=ruleReply(ctx,msg);
+      const out=await tx({companyAdmin:true},async(t)=>{
+        await t`insert into messages(workspace_id,conversation_id,sender_type,body,ai_decision,ai_confidence,delivery) values (${ctx.workspaceId},${ctx.conversationId},'ai',${result.reply},${result.decision},${result.needsHuman?0.4:0.8},'sent')`;
+        await t`update conversations set status=${result.needsHuman?'needs_human':'ai_handled'},ai_replies_count=ai_replies_count+1,last_message_at=now(),updated_at=now(),human_reason=${result.needsHuman?'Agent needs team help':null} where id=${ctx.conversationId}`;
+        await t`update usage_ledger set ai_replies_used=ai_replies_used+1,updated_at=now() where id=(select id from usage_ledger where workspace_id=${ctx.workspaceId} order by period_start desc limit 1)`;
+        if(provider==='gemini') await t`insert into ai_usage(workspace_id,conversation_id,provider,model,input_tokens,cached_tokens,output_tokens,cost_usd,own_key) values (${ctx.workspaceId},${ctx.conversationId},'gemini',${result.model||GEMINI_MODEL},${result.inputTokens||0},${result.cachedTokens||0},${result.outputTokens||0},0,false)`;
+        return {ok:true,conversationId:ctx.conversationId,reply:result.reply,decision:result.decision,needsHuman:result.needsHuman,aiProvider:provider,aiModel:provider==='gemini'?(result.model||GEMINI_MODEL):null,aiProviderNote:note}; });
+      return json(req,out); }
+    if(path==='/api/website-chat/messages'&&method==='GET'){ const token=text(url.searchParams.get('visitorToken')||'',20,200,'visitorToken'); const hash=await sha256hex(token);
+      const out=await tx({companyAdmin:true},async(t)=>{ const [v]=await t`select workspace_id,conversation_id from chat_visitors where token_hash=decode(${hash},'hex') and expires_at>now()`; if(!v) err(401,'invalid_visitor_token','Chat session expired.');
+        const messages=await t`select id,sender_type as sender,body,ai_decision as decision,created_at as "createdAt" from messages where workspace_id=${v.workspace_id} and conversation_id=${v.conversation_id} order by created_at limit 200`; return {conversationId:v.conversation_id,messages}; });
+      return json(req,out); }
+
+    if(path==='/api/admin/billing-email/settings'&&method==='GET'){ requireAdmin(ctx); const rows=await tx({companyAdmin:true,userId:ctx.user.id},t=>t`select value from platform_settings where key='billing_email'`);
+      const saved=rows[0]?.value||{}; return json(req,{settings:{enabled:false,senderName:'Climeam Billing',senderEmail:'billing@climeam.com',replyTo:'',invoiceDaysBefore:3,reminderDaysBefore:1,retryDays:[1,3,5],graceDays:7,...saved,templates:{...BILLING_TEMPLATES,...(saved.templates||{})}},providerConnected:Boolean(Deno.env.get('EMAIL_PROVIDER_API_KEY')),sending:'not_connected_until_email_provider_key'}); }
+    if(path==='/api/admin/billing-email/settings'&&method==='PATCH'){ requireAdmin(ctx); const rows=await tx({companyAdmin:true,userId:ctx.user.id},t=>t`select value from platform_settings where key='billing_email'`); const old=rows[0]?.value||{};
+      const settings={...old,enabled:Boolean(body.enabled),senderName:optText(body.senderName,100)||old.senderName||'Climeam Billing',senderEmail:body.senderEmail?emailOf(body.senderEmail):old.senderEmail||'billing@climeam.com',replyTo:body.replyTo?emailOf(body.replyTo):old.replyTo||'',invoiceDaysBefore:Math.min(30,Math.max(0,Number(body.invoiceDaysBefore??old.invoiceDaysBefore??3))),reminderDaysBefore:Math.min(30,Math.max(0,Number(body.reminderDaysBefore??old.reminderDaysBefore??1))),retryDays:Array.isArray(body.retryDays)?body.retryDays.filter(x=>Number.isInteger(x)&&x>=0&&x<=30).slice(0,10):old.retryDays||[1,3,5],graceDays:Math.min(60,Math.max(0,Number(body.graceDays??old.graceDays??7))),templates:{...BILLING_TEMPLATES,...(old.templates||{}),...(body.templates||{})}};
+      await tx({companyAdmin:true,userId:ctx.user.id},async(t)=>{ await t`insert into platform_settings(key,value,updated_by) values ('billing_email',${JSON.stringify(settings)}::jsonb,${ctx.user.id}) on conflict(key) do update set value=excluded.value,updated_by=excluded.updated_by,updated_at=now()`; await audit(t,ctx,'billing_email_settings_changed',null,{enabled:settings.enabled}); });
+      return json(req,{ok:true,settings,providerConnected:Boolean(Deno.env.get('EMAIL_PROVIDER_API_KEY')),sending:'not_connected_until_email_provider_key'}); }
+    if(path==='/api/admin/billing-email/test'&&method==='POST'){ requireAdmin(ctx); if(!Deno.env.get('EMAIL_PROVIDER_API_KEY')) return json(req,{error:'not_connected',message:'Billing email provider is not connected yet. Templates and settings are ready, but no email was sent.'},501); return json(req,{error:'not_connected',message:'Email provider key exists, but sender adapter is not enabled in pilot yet. No email was sent.'},501); }
+    if(path==='/api/billing/email-settings'&&method==='GET'){ requireWorkspace(ctx); const out=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{ const [p]=await t`select company_name as "companyName",billing_email as "billingEmail",address,tax_id as "taxId",auto_billing as "autoBilling",auto_top_up as "autoTopUp" from billing_profiles where workspace_id=${ctx.workspaceId}`; return p||null; });
+      return json(req,{billingProfile:out,templates:Object.keys(BILLING_TEMPLATES),providerConnected:Boolean(Deno.env.get('EMAIL_PROVIDER_API_KEY')),sending:'not_connected_until_email_provider_key'}); }
+
+    if (path === "/api/orders" && method === "GET") {
+      requireWorkspace(ctx);
+      const [limit, offset] = page(url);
+      const orders = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select o.id,o.workspace_id as "workspaceId",o.reference,o.contact_id as "contactId",c.name,c.phone,o.total::float8 as total,o.currency,o.status,o.payment_status as "paymentStatus",o.payment_method as "paymentMethod",o.delivery_address as address,o.source_channel as source,o.created_at as "createdAt"
+        from orders o left join contacts c on c.id=o.contact_id where o.workspace_id=${ctx.workspaceId} order by o.created_at desc, o.id limit ${limit} offset ${offset}`);
+      return json(req, { orders });
+    }
+    if (path === "/api/invoices" && method === "GET") {
+      requireWorkspace(ctx);
+      const [limit, offset] = page(url);
+      const invoices = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select id,number,contact_id as "contactId",order_id as "orderId",customer_name as "customerName",phone,email,currency,total::float8 as total,paid_amount::float8 as "paidAmount",(total-paid_amount)::float8 as "dueAmount",status,issue_date as "issueDate",due_date as "dueDate",created_at as "createdAt"
+        from customer_invoices where workspace_id=${ctx.workspaceId} order by created_at desc, id limit ${limit} offset ${offset}`);
+      return json(req, { invoices });
+    }
+    if (path === "/api/billing/invoices" && method === "GET") {
+      requireWorkspace(ctx);
+      const invoices = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select id,number,kind,amount::float8 as amount,currency,status,issued_at as "issuedAt",due_at as "dueAt",paid_at as "paidAt",created_at as "createdAt"
+        from invoices where workspace_id=${ctx.workspaceId} order by created_at desc limit 50`);
+      return json(req, { invoices });
+    }
+
+    if (path.startsWith("/api/")) return json(req, { error: "not_connected", message: "This route is not connected in the pilot API yet.", route: `${method} ${path}` }, 501);
+    return json(req, { error: "not_found", message: "Route not found." }, 404);
+  } catch (e) {
+    if (e instanceof HttpError) return json(req, { error: e.code, message: e.message, fields: e.fields || undefined }, e.status);
+    console.error(e);
+    return json(req, { error: "server_error", code: e.code || null, message: "Something went wrong. Please try again." }, 500);
+  }
+});

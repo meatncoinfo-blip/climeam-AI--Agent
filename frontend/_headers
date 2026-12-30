@@ -1,0 +1,12 @@
+/*
+  Cache-Control: no-cache
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/shared/*
+  Cache-Control: public, max-age=31536000, immutable
+/brand/*
+  Cache-Control: public, max-age=31536000, immutable
+/locales/*
+  Cache-Control: public, max-age=86400
+/widget.js
+  Cache-Control: public, max-age=3600

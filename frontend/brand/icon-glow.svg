@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <defs><clipPath id="tc"><rect width="1000" height="1000" rx="220"/></clipPath></defs>
+  <g clip-path="url(#tc)"><defs><filter id="gb" filterUnits="userSpaceOnUse" x="-1000" y="-1000" width="3000" height="3000"><feGaussianBlur stdDeviation="130.0"/></filter></defs>
+  <rect width="1000" height="1000" fill="#F3F7FB"/><rect width="1000" height="1000" fill="#9ABEFF" fill-opacity="0.0"/>
+  <g filter="url(#gb)">
+    <ellipse cx="800" cy="860" rx="340" ry="340" fill="#2860F5" fill-opacity="0.72"/>
+    <ellipse cx="200" cy="840" rx="300" ry="280" fill="#9ABEFF" fill-opacity="0.85"/>
+    <ellipse cx="880" cy="200" rx="260" ry="260" fill="#9ABEFF" fill-opacity="0.65"/>
+    <ellipse cx="160" cy="140" rx="300" ry="280" fill="#FFFFFF" fill-opacity="1.0"/>
+  </g>
+    <rect x="4" y="4" width="992" height="992" rx="216" fill="none" stroke="#FFFFFF" stroke-opacity="0.75" stroke-width="8"/>
+    <defs><linearGradient id="mn" x1="0" y1="0" x2="0" y2="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 105) scale(1 615)"><stop offset="0" stop-color="#001426"/><stop offset="1" stop-color="#003354"/></linearGradient>
+    <filter id="ms" filterUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000"><feGaussianBlur stdDeviation="14"/></filter></defs>
+  <g fill="#001426" fill-opacity="0.30" filter="url(#ms)" transform="translate(0 16)"><rect x="250" y="540" width="120" height="180" rx="60"/><rect x="440" y="420" width="120" height="300" rx="60"/><rect x="630" y="290" width="120" height="430" rx="60"/><circle cx="690" cy="185" r="80"/></g>
+  <g fill="#F8FAFD" stroke="#F8FAFD" stroke-width="10"><rect x="250" y="540" width="120" height="180" rx="60"/><rect x="440" y="420" width="120" height="300" rx="60"/><rect x="630" y="290" width="120" height="430" rx="60"/><circle cx="690" cy="185" r="80"/></g>
+  <g fill="url(#mn)"><rect x="250" y="540" width="120" height="180" rx="60"/><rect x="440" y="420" width="120" height="300" rx="60"/><rect x="630" y="290" width="120" height="430" rx="60"/></g><g fill="#D2FF4D"><circle cx="690" cy="185" r="80"/></g></g>
+</svg>
