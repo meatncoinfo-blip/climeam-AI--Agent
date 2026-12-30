@@ -356,16 +356,17 @@ Deno.serve(async (req) => {
       const u = rows[0];
       const ok = await verifyPassword(u?.password_hash, pw);
       if (!ok || u.disabled_at) err(401, "wrong_login", "The email or password is not correct.");
-      if (u.mfa_enabled_at) err(501, "mfa_not_connected", "Two-step sign-in verification is not connected in the pilot API yet. Use the Node API or ask Climeam to reset two-step sign-in.");
+      const mfaPending=Boolean(u.mfa_enabled_at);
       const memberships = await tx({ userId: u.id }, (t) => t`select workspace_id from team_members where user_id=${u.id} order by created_at limit 1`);
       const token = await system(async (t) => {
         await succeeded(t, attemptId);
         const tk = await startSession(t, req, u.id, memberships[0]?.workspace_id || null);
+        if(mfaPending){const h=await sha256hex(tk);await t`update sessions set mfa_pending=true where token_hash=decode(${h},'hex')`;}
         await t`update users set last_login_at=now() where id=${u.id}`;
         await audit(t, { user: { id: u.id } }, "login");
         return tk;
       });
-      return json(req, { ok: true, sessionToken: token }, 200, { "Set-Cookie": cookieHeader(token) });
+      return json(req, { ok: true, sessionToken: token, mfaRequired: mfaPending }, 200, { "Set-Cookie": cookieHeader(token) });
     }
 
     // First company admin. Needs ADMIN_SETUP_TOKEN secret set by owner in
@@ -475,7 +476,7 @@ Deno.serve(async (req) => {
         const v = await workspaceView(t, wid); if (!v) return null;
         const [agent] = await t`select agent_name as name,tone,greeting,about,address,phone,delivery_info as "deliveryInfo",delivery_fee::float8 as "deliveryFee",free_delivery_over::float8 as "freeDeliveryOver",payment_info as "paymentInfo",extra_rules as "extraRules",handover_rule as "handoverRule",hours,health_rules as "healthRules",slot_minutes as "slotMinutes",slot_capacity as "slotCapacity",ai_model as model,ai_monthly_limit_usd::float8 as "monthlyLimitUsd",use_own_key as "useOwnKey" from agent_profiles where workspace_id=${wid}`;
         const products = await t`select id,name,description,price::float8 as price,currency,stock_status as "stockStatus",kind,duration_minutes as "durationMinutes",unit,active from products_services where workspace_id=${wid} order by name limit 200`;
-        const faqs = await t`select id,question,answer from faqs where workspace_id=${wid} order by created_at limit 200`;
+        const faqs = await t`select id,question as q,answer as a,question,answer from faqs where workspace_id=${wid} order by created_at limit 200`;
         const [widget] = await t`select public_key as "publicKey",enabled,colour from chat_widgets where workspace_id=${wid} limit 1`;
         const marks = await t`select item,done from onboarding_marks where workspace_id=${wid}`;
         const markMap = Object.fromEntries(marks.map((m) => [m.item, m.done]));
@@ -696,7 +697,7 @@ Deno.serve(async (req) => {
       const [limit, offset] = page(url);
       const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
       const out = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, async (t) => {
-        const contacts = await t`select id,name,phone,email,channel,stage,assigned_to as "assignedTo",notes,address,last_contact_at as "lastContactAt",created_at as "createdAt",updated_at as "updatedAt"
+        const contacts = await t`select id,name,phone,email,channel,stage,assigned_to as "assignedTo",notes,address,opt_in_at as "optInAt",opted_out_at as "optedOutAt",'[]'::jsonb as tags,last_contact_at as "lastContactAt",created_at as "createdAt",updated_at as "updatedAt"
           from contacts where workspace_id=${ctx.workspaceId} and (${q}='' or name ilike ${"%" + q + "%"} or phone ilike ${"%" + q + "%"} or email ilike ${"%" + q + "%"})
           order by created_at desc, id limit ${limit} offset ${offset}`;
         const [n] = await t`select count(*)::int as n from contacts where workspace_id=${ctx.workspaceId}`;
@@ -742,11 +743,11 @@ Deno.serve(async (req) => {
     if(path==='/api/bookings'&&method==='GET'){ requireWorkspace(ctx); const [limit,offset]=page(url);
       const bookings=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},t=>t`select b.id,b.reference,b.contact_id as "contactId",c.name,c.phone,b.service_name as "serviceName",b.staff_name as "staffName",b.starts_at as "startsAt",b.ends_at as "endsAt",b.status,b.source_channel as source,b.party_size as "partySize",b.notes,b.created_at as "createdAt" from bookings b left join contacts c on c.id=b.contact_id where b.workspace_id=${ctx.workspaceId} order by b.starts_at desc limit ${limit} offset ${offset}`);
       return json(req,{bookings}); }
-    if(path==='/api/bookings'&&method==='POST'){ requireWorkspace(ctx,true); const starts=new Date(body.startsAt); if(isNaN(starts)) err(400,'invalid_input','Check startsAt.',{startsAt:'Use a valid date and time.'});
+    if(path==='/api/bookings'&&method==='POST'){ requireWorkspace(ctx,true); const starts=body.startsAt?new Date(body.startsAt):(body.date&&body.time?new Date(`${body.date}T${body.time}:00`):new Date(NaN)); if(isNaN(starts)) err(400,'invalid_input','Check startsAt.',{startsAt:'Use a valid date and time.'});
       const mins=Math.min(1440,Math.max(5,Number(body.durationMinutes)||60)); const ends=body.endsAt?new Date(body.endsAt):new Date(starts.getTime()+mins*60000); if(isNaN(ends)||ends<=starts) err(400,'invalid_input','Check endsAt.');
       const status=['confirmed','rescheduled','cancelled','completed','no_show'].includes(body.status)?body.status:'confirmed';
       const booking=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{ const contact=await ensureContact(t,ctx.workspaceId,body); const ref=await nextRef(t,ctx.workspaceId,'booking','BK');
-        const [b]=await t`insert into bookings(workspace_id,contact_id,service_name,staff_name,starts_at,ends_at,status,source_channel,notes,reference,party_size,reminder_at) values (${ctx.workspaceId},${contact?.id||null},${optText(body.serviceName,160)},${optText(body.staffName,120)},${starts.toISOString()},${ends.toISOString()},${status},${optText(body.sourceChannel,40)||'manual'},${optText(body.notes,2000)},${ref},${Number.isInteger(body.partySize)?body.partySize:null},${new Date(starts.getTime()-86400000).toISOString()}) returning id,reference,contact_id as "contactId",service_name as "serviceName",starts_at as "startsAt",ends_at as "endsAt",status,created_at as "createdAt"`;
+        const [b]=await t`insert into bookings(workspace_id,contact_id,service_name,staff_name,starts_at,ends_at,status,source_channel,notes,reference,party_size,reminder_at) values (${ctx.workspaceId},${contact?.id||null},${optText(body.serviceName||body.service,160)},${optText(body.staffName,120)},${starts.toISOString()},${ends.toISOString()},${status},${optText(body.sourceChannel,40)||'manual'},${optText(body.notes,2000)},${ref},${Number.isInteger(body.partySize)?body.partySize:null},${new Date(starts.getTime()-86400000).toISOString()}) returning id,reference,contact_id as "contactId",service_name as "serviceName",starts_at as "startsAt",ends_at as "endsAt",status,created_at as "createdAt"`;
         if(contact) await t`update contacts set stage='booked',last_contact_at=now() where id=${contact.id}`; await audit(t,ctx,'booking_created',ctx.workspaceId,{bookingId:b.id,reference:ref}); return b; });
       return json(req,{booking},201); }
 
@@ -757,7 +758,16 @@ Deno.serve(async (req) => {
         if(contact) await t`update contacts set stage='ordered',last_contact_at=now() where id=${contact.id}`; await audit(t,ctx,'order_created',ctx.workspaceId,{orderId:o.id,reference:ref,total}); return {...o,items}; });
       return json(req,{order},201); }
 
-    if(path==='/api/invoices'&&method==='POST'){ requireWorkspace(ctx,true); const items=itemsOf(body); const subtotal=items.reduce((n,x)=>n+x.quantity*x.unitPrice,0); const discount=money(body.discount??0,'discount'); const delivery=money(body.deliveryCharge??0,'deliveryCharge'); const taxRate=Number(body.taxRate??0); if(!Number.isFinite(taxRate)||taxRate<0||taxRate>100) err(400,'invalid_input','Check taxRate.'); const taxAmount=Math.round(Math.max(0,subtotal-discount)*taxRate)/100; const total=Math.max(0,subtotal-discount+taxAmount+delivery); const paid=money(body.paidAmount??0,'paidAmount'); const status=paid>=total&&total>0?'paid':paid>0?'partially_paid':(['draft','sent','cancelled'].includes(body.status)?body.status:'draft');
+    if(path==='/api/invoices'&&method==='POST'){ requireWorkspace(ctx,true);
+      if(!body.items&&(body.orderId||body.bookingId)){ const src=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{
+        if(body.orderId){const [o]=await t`select o.*,c.name,c.phone,c.email,c.address from orders o left join contacts c on c.id=o.contact_id where o.id=${body.orderId} and o.workspace_id=${ctx.workspaceId}`;if(!o)err(404,'not_found','Order not found.');
+          const items=await t`select name,quantity::float8 as quantity,unit_price::float8 as "unitPrice" from order_items where order_id=${o.id}`;
+          return {contactId:o.contact_id,customerName:o.name||'Customer',phone:o.phone,email:o.email,address:o.delivery_address||o.address,items,discount:Number(o.discount||0),deliveryCharge:Number(o.delivery_charge||0),currency:o.currency,notes:'Order '+o.reference};}
+        const [b]=await t`select b.*,c.name,c.phone,c.email,c.address from bookings b left join contacts c on c.id=b.contact_id where b.id=${body.bookingId} and b.workspace_id=${ctx.workspaceId}`;if(!b)err(404,'not_found','Booking not found.');
+        const [pr]=await t`select name,price::float8 as price from products_services where workspace_id=${ctx.workspaceId} and name=${b.service_name} and price is not null limit 1`;
+        return {contactId:b.contact_id,customerName:b.name||'Customer',phone:b.phone,email:b.email,address:b.address,items:pr?[{name:pr.name,quantity:1,unitPrice:pr.price}]:[],notes:'Booking '+b.reference};});
+        Object.assign(body,src); }
+      const items=itemsOf(body); const subtotal=items.reduce((n,x)=>n+x.quantity*x.unitPrice,0); const discount=money(body.discount??0,'discount'); const delivery=money(body.deliveryCharge??0,'deliveryCharge'); const taxRate=Number(body.taxRate??0); if(!Number.isFinite(taxRate)||taxRate<0||taxRate>100) err(400,'invalid_input','Check taxRate.'); const taxAmount=Math.round(Math.max(0,subtotal-discount)*taxRate)/100; const total=Math.max(0,subtotal-discount+taxAmount+delivery); const paid=money(body.paidAmount??0,'paidAmount'); const status=paid>=total&&total>0?'paid':paid>0?'partially_paid':(['draft','sent','cancelled'].includes(body.status)?body.status:'draft');
       const invoice=await tx({workspaceId:ctx.workspaceId,userId:ctx.user.id},async(t)=>{ const contact=await ensureContact(t,ctx.workspaceId,body); const [set]=await t`select prefix,due_days from invoice_settings where workspace_id=${ctx.workspaceId}`; const ref=await nextRef(t,ctx.workspaceId,'invoice',set?.prefix||'INV'); const dueDays=Number.isInteger(body.dueDays)?body.dueDays:(set?.due_days??7);
         const [inv]=await t`insert into customer_invoices(workspace_id,number,contact_id,order_id,booking_id,customer_name,phone,email,address,currency,subtotal,discount,tax_label,tax_rate,tax_amount,delivery_charge,total,paid_amount,status,due_date,notes,created_by) values (${ctx.workspaceId},${ref},${contact?.id||null},${/^[0-9a-f-]{36}$/i.test(body.orderId||'')?body.orderId:null},${/^[0-9a-f-]{36}$/i.test(body.bookingId||'')?body.bookingId:null},${text(body.customerName||contact?.name||'Customer',1,120,'customerName')},${optText(body.phone,40)||contact?.phone||null},${optText(body.email,200)||contact?.email||null},${optText(body.address,300)||contact?.address||null},${optText(body.currency,10)||'USD'},${subtotal},${discount},${optText(body.taxLabel,40)||'Tax'},${taxRate},${taxAmount},${delivery},${total},${paid},${status},${new Date(Date.now()+dueDays*86400000).toISOString().slice(0,10)},${optText(body.notes,2000)},${ctx.user.id}) returning id,number,contact_id as "contactId",order_id as "orderId",customer_name as "customerName",currency,subtotal::float8 as subtotal,discount::float8 as discount,tax_amount::float8 as "taxAmount",delivery_charge::float8 as "deliveryCharge",total::float8 as total,paid_amount::float8 as "paidAmount",(total-paid_amount)::float8 as "dueAmount",status,issue_date as "issueDate",due_date as "dueDate",created_at as "createdAt"`;
         let pos=1; for(const x of items) await t`insert into customer_invoice_items(workspace_id,invoice_id,position,name,quantity,unit_price) values (${ctx.workspaceId},${inv.id},${pos++},${x.name},${x.quantity},${x.unitPrice})`;
@@ -815,15 +825,15 @@ Deno.serve(async (req) => {
     if (path === "/api/orders" && method === "GET") {
       requireWorkspace(ctx);
       const [limit, offset] = page(url);
-      const orders = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select o.id,o.workspace_id as "workspaceId",o.reference,o.contact_id as "contactId",c.name,c.phone,o.total::float8 as total,o.currency,o.status,o.payment_status as "paymentStatus",o.payment_method as "paymentMethod",o.delivery_address as address,o.source_channel as source,o.created_at as "createdAt"
+      const orders = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select o.id,o.workspace_id as "workspaceId",o.reference,o.contact_id as "contactId",c.name,c.phone,o.total::float8 as total,o.currency,o.status,o.payment_status as "paymentStatus",o.payment_method as "paymentMethod",o.delivery_address as address,o.source_channel as source,o.cod_confirmed_at as "codConfirmedAt",(select ci.id from customer_invoices ci where ci.order_id=o.id and ci.status<>'cancelled' limit 1) as "invoiceId",coalesce((select string_agg(oi.quantity||' x '||oi.name,', ') from order_items oi where oi.order_id=o.id),'') as summary,o.created_at as "createdAt"
         from orders o left join contacts c on c.id=o.contact_id where o.workspace_id=${ctx.workspaceId} order by o.created_at desc, o.id limit ${limit} offset ${offset}`);
       return json(req, { orders });
     }
     if (path === "/api/invoices" && method === "GET") {
       requireWorkspace(ctx);
       const [limit, offset] = page(url);
-      const invoices = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select id,number,contact_id as "contactId",order_id as "orderId",customer_name as "customerName",phone,email,currency,total::float8 as total,paid_amount::float8 as "paidAmount",(total-paid_amount)::float8 as "dueAmount",status,issue_date as "issueDate",due_date as "dueDate",created_at as "createdAt"
-        from customer_invoices where workspace_id=${ctx.workspaceId} order by created_at desc, id limit ${limit} offset ${offset}`);
+      const invoices = await tx({ workspaceId: ctx.workspaceId, userId: ctx.user.id }, (t) => t`select ci.id,ci.number,ci.contact_id as "contactId",ci.order_id as "orderId",ci.booking_id as "bookingId",o.reference as "orderReference",b.reference as "bookingReference",ci.customer_name as "customerName",ci.phone,ci.email,ci.currency,ci.total::float8 as total,ci.paid_amount::float8 as "paidAmount",(ci.total-ci.paid_amount)::float8 as "dueAmount",ci.status,case when ci.status='sent' and ci.due_date<current_date then 'overdue' else ci.status end as "shownStatus",ci.issue_date as "issueDate",ci.due_date as "dueDate",ci.created_at as "createdAt"
+        from customer_invoices ci left join orders o on o.id=ci.order_id left join bookings b on b.id=ci.booking_id where ci.workspace_id=${ctx.workspaceId} order by ci.created_at desc, ci.id limit ${limit} offset ${offset}`);
       return json(req, { invoices });
     }
 
@@ -942,6 +952,499 @@ Deno.serve(async (req) => {
       return json(req, { invoices });
     }
 
+    // ---- All remaining client routes (0.6.3): no pilot 501 for frontend calls ----
+    const UUID = /^[0-9a-f-]{36}$/i;
+    const wsScope = () => ({ companyAdmin: ctx.user?.isCompanyAdmin, workspaceId: ctx.workspaceId, userId: ctx.user?.id });
+    const needWs = (write=false) => { requireWorkspace(ctx, write); return ctx.workspaceId; };
+    const boss = () => ["owner","admin"].includes(ctx.role) || ctx.user.isCompanyAdmin;
+    if (path === "/api/contact" && method === "POST") {
+      const name=text(body.name,1,120,"name"), mail=emailOf(body.email), msg=text(body.message,1,4000,"message");
+      await system(t=>t`insert into sales_enquiries(name,email,business,message) values (${name},${mail},${optText(body.business,160)},${msg})`);
+      return json(req,{ok:true},201);
+    }
+    if (path === "/api/languages" && method === "GET") {
+      const languages = await system(t=>t`select code,enabled from languages order by code`).catch(()=>[]);
+      return json(req,{languages});
+    }
+    const pubLang = path.match(/^\/api\/languages\/([a-z]{2})$/);
+    if (pubLang && method === "GET") {
+      const rows = await system(t=>t`select source,target from translations where language_code=${pubLang[1]}`).catch(()=>[]);
+      const out={}; rows.forEach(r=>out[r.source]=r.target); return json(req,out);
+    }
+    // MFA (TOTP)
+    const b32enc=(buf)=>{const A="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";let bits=0,val=0,out="";for(const b of new Uint8Array(buf)){val=(val<<8)|b;bits+=8;while(bits>=5){out+=A[(val>>>(bits-5))&31];bits-=5;}}if(bits>0)out+=A[(val<<(5-bits))&31];return out;};
+    const b32dec=(s)=>{const A="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";let bits=0,val=0,out=[];for(const c of s.replace(/=+$/,"").toUpperCase()){const i=A.indexOf(c);if(i<0)continue;val=(val<<5)|i;bits+=5;if(bits>=8){out.push((val>>>(bits-8))&255);bits-=8;}}return new Uint8Array(out);};
+    const totp=async(secret,step)=>{const key=await crypto.subtle.importKey("raw",b32dec(secret),{name:"HMAC",hash:"SHA-1"},false,["sign"]);const buf=new ArrayBuffer(8);new DataView(buf).setUint32(4,step);const sig=new Uint8Array(await crypto.subtle.sign("HMAC",key,buf));const o=sig[19]&15;const code=((sig[o]&127)<<24|(sig[o+1]<<16)|(sig[o+2]<<8)|sig[o+3])%1000000;return String(code).padStart(6,"0");};
+    const totpOk=async(secret,code)=>{if(!secret||!/^\d{6}$/.test(code||""))return false;const step=Math.floor(Date.now()/30000);for(const d of[-1,0,1])if(await totp(secret,step+d)===code)return true;return false;};
+    if (path === "/api/account/mfa/start" && method === "POST") { requireUser(ctx);
+      const secret=b32enc(crypto.getRandomValues(new Uint8Array(20)));
+      await system(t=>t`update users set mfa_secret_enc=${secret} where id=${ctx.user.id}`);
+      const uri=`otpauth://totp/Climeam:${encodeURIComponent(ctx.user.email)}?secret=${secret}&issuer=Climeam`;return json(req,{secret,uri,otpauth:uri});
+    }
+    if (path === "/api/account/mfa/enable" && method === "POST") { requireUser(ctx);
+      const [u]=await system(t=>t`select mfa_secret_enc from users where id=${ctx.user.id}`);
+      if(!await totpOk(u?.mfa_secret_enc,String(body.code||""))) err(400,"invalid_code","Code is not correct.",{code:"Code is not correct."});
+      const codes=Array.from({length:8},()=>b64(crypto.getRandomValues(new Uint8Array(6))).replace(/[^A-Z0-9]/gi,"").slice(0,8).toUpperCase());
+      await system(async t=>{await t`update users set mfa_enabled_at=now() where id=${ctx.user.id}`;await t`delete from recovery_codes where user_id=${ctx.user.id}`;for(const c of codes){const h=await sha256hex(c);await t`insert into recovery_codes(user_id,code_hash) values (${ctx.user.id},decode(${h},'hex'))`;}await audit(t,ctx,"mfa_enabled",ctx.workspaceId);});
+      return json(req,{ok:true,recoveryCodes:codes});
+    }
+    if (path === "/api/account/mfa/disable" && method === "POST") { requireUser(ctx);
+      const [u]=await system(t=>t`select password_hash,mfa_secret_enc from users where id=${ctx.user.id}`);
+      if(!await verifyPassword(u?.password_hash,String(body.currentPassword||""))) err(403,"wrong_password","Current password is not correct.");
+      if(!await totpOk(u?.mfa_secret_enc,String(body.code||""))) err(400,"invalid_code","Code is not correct.");
+      await system(async t=>{await t`update users set mfa_enabled_at=null,mfa_secret_enc=null where id=${ctx.user.id}`;await t`delete from recovery_codes where user_id=${ctx.user.id}`;await audit(t,ctx,"mfa_disabled",ctx.workspaceId);});
+      return json(req,{ok:true});
+    }
+    if (path === "/api/auth/mfa/verify" && method === "POST") {
+      const token=sessionToken(req); if(!token) err(401,"sign_in_required","Please sign in.");
+      const hash=await sha256hex(token);
+      const [s]=await system(t=>t`select s.id,u.id as user_id,u.mfa_secret_enc from sessions s join users u on u.id=s.user_id where s.token_hash=decode(${hash},'hex') and s.expires_at>now()`);
+      if(!s) err(401,"sign_in_required","Please sign in.");
+      let ok=await totpOk(s.mfa_secret_enc,String(body.code||""));
+      if(!ok){const ch=await sha256hex(String(body.code||"").toUpperCase());const [r]=await system(t=>t`update recovery_codes set used_at=now() where user_id=${s.user_id} and code_hash=decode(${ch},'hex') and used_at is null returning id`);ok=Boolean(r);}
+      if(!ok) err(400,"invalid_code","Code is not correct.",{code:"Code is not correct."});
+      await system(t=>t`update sessions set mfa_pending=false,mfa_verified_at=now() where id=${s.id}`);
+      return json(req,{ok:true});
+    }
+    const sessDel = path.match(/^\/api\/account\/sessions\/([0-9a-f-]{36})$/i);
+    if (sessDel && method === "DELETE") { requireUser(ctx);
+      await system(t=>t`delete from sessions where id=${sessDel[1]} and user_id=${ctx.user.id}`); return json(req,{ok:true});
+    }
+    // Setup writes
+    if (path === "/api/setup/agent" && method === "PUT") { const wid=needWs(true); if(!boss()) err(403,"not_allowed","Only owner or admin.");
+      await tx(wsScope(),async t=>{
+        await t`insert into agent_profiles(workspace_id) values (${wid}) on conflict(workspace_id) do nothing`;
+        const set=async(col,val)=>{await t.unsafe(`update agent_profiles set ${col}=$1,updated_at=now() where workspace_id=$2`,[val,wid]);};
+        if("agentName" in body||"name" in body) await set("agent_name",optText(body.agentName||body.name,80));
+        for(const [k,col,max] of [["tone","tone",40],["greeting","greeting",1000],["about","about",4000],["address","address",500],["phone","phone",60],["delivery","delivery_info",2000],["deliveryInfo","delivery_info",2000],["payment","payment_info",2000],["paymentInfo","payment_info",2000],["extraRules","extra_rules",4000],["handoverRule","handover_rule",80],["model","ai_model",80]]) if(k in body) await set(col,optText(body[k],max));
+        if("deliveryFee" in body) await set("delivery_fee",money(body.deliveryFee??0,"deliveryFee"));
+        if("freeDeliveryOver" in body) await set("free_delivery_over",body.freeDeliveryOver==null?null:money(body.freeDeliveryOver,"freeDeliveryOver"));
+        if("monthlyLimitUsd" in body) await set("ai_monthly_limit_usd",money(body.monthlyLimitUsd??0,"monthlyLimitUsd"));
+        if("slotMinutes" in body) await set("slot_minutes",Math.min(480,Math.max(5,Number(body.slotMinutes)||60)));
+        if("slotCapacity" in body) await set("slot_capacity",Math.min(100,Math.max(1,Number(body.slotCapacity)||1)));
+        if("healthRules" in body) await set("health_rules",Boolean(body.healthRules));
+        if("hours" in body) await t`update agent_profiles set hours=${JSON.stringify(body.hours||{})}::jsonb,updated_at=now() where workspace_id=${wid}`;
+        if("autoReply" in body) await t`update workspaces set auto_reply_enabled=${Boolean(body.autoReply)},updated_at=now() where id=${wid}`;
+        if(body.businessName) await t`update workspaces set business_name=${text(body.businessName,1,100,"businessName")},updated_at=now() where id=${wid}`;
+        await audit(t,ctx,"ai_setup_changed",wid,{});});
+      return json(req,{ok:true});
+    }
+    if (path === "/api/setup/onboarding" && method === "PUT") { const wid=needWs(true);
+      await tx(wsScope(),t=>t`insert into onboarding_marks(workspace_id,item,done) values (${wid},${text(body.item,1,60,"item")},${Boolean(body.done)}) on conflict(workspace_id,item) do update set done=excluded.done,updated_at=now()`);
+      return json(req,{ok:true});
+    }
+    if (path === "/api/setup/products" && method === "POST") { const wid=needWs(true);
+      const [p]=await tx(wsScope(),t=>t`insert into products_services(workspace_id,name,description,price,currency,kind,duration_minutes,unit,active,stock_status) values (${wid},${text(body.name,1,160,"name")},${optText(body.description,2000)},${body.price==null||body.price===""?null:money(body.price,"price")},${optText(body.currency,10)||"USD"},${body.kind==="product"?"product":"service"},${body.durationMinutes?Number(body.durationMinutes):null},${optText(body.unit,40)},${body.active!==false},'available') returning id`);
+      return json(req,{id:p.id},201);
+    }
+    if (path === "/api/setup/products/import" && method === "POST") { const wid=needWs(true); let added=0,changed=0;
+      const items=Array.isArray(body.items)?body.items.slice(0,500):[];
+      await tx(wsScope(),async t=>{for(const x of items){if(!x.name)continue;const [old]=await t`select id from products_services where workspace_id=${wid} and lower(name)=lower(${String(x.name)}) limit 1`;
+        if(old){await t`update products_services set price=${x.price==null?null:Number(x.price)},description=${optText(x.description,2000)},kind=${x.kind==="product"?"product":"service"},unit=${optText(x.unit,40)},active=true,updated_at=now() where id=${old.id}`;changed++;}
+        else{await t`insert into products_services(workspace_id,name,description,price,currency,kind,unit,active,stock_status) values (${wid},${String(x.name).slice(0,160)},${optText(x.description,2000)},${x.price==null?null:Number(x.price)},${optText(x.currency,10)||"USD"},${x.kind==="product"?"product":"service"},${optText(x.unit,40)},true,'available')`;added++;}}});
+      return json(req,{added,changed});
+    }
+    const prodRoute=path.match(/^\/api\/setup\/products\/([0-9a-f-]{36})$/i);
+    if (prodRoute && method === "PATCH") { const wid=needWs(true);
+      await tx(wsScope(),async t=>{const [old]=await t`select * from products_services where id=${prodRoute[1]} and workspace_id=${wid}`;if(!old)err(404,"not_found","Item not found.");
+        await t`update products_services set name=${optText(body.name,160)||old.name},description=${"description" in body?optText(body.description,2000):old.description},price=${"price" in body?(body.price==null||body.price===""?null:money(body.price,"price")):old.price},kind=${body.kind==="product"?"product":body.kind==="service"?"service":old.kind},duration_minutes=${"durationMinutes" in body?(body.durationMinutes?Number(body.durationMinutes):null):old.duration_minutes},unit=${"unit" in body?optText(body.unit,40):old.unit},active=${"active" in body?Boolean(body.active):old.active},updated_at=now() where id=${old.id}`;});
+      return json(req,{ok:true});
+    }
+    if (prodRoute && method === "DELETE") { const wid=needWs(true);
+      await tx(wsScope(),t=>t`delete from products_services where id=${prodRoute[1]} and workspace_id=${wid}`); return json(req,{ok:true});
+    }
+    if (path === "/api/setup/faqs" && method === "POST") { const wid=needWs(true);
+      const [f]=await tx(wsScope(),t=>t`insert into faqs(workspace_id,question,answer) values (${wid},${text(body.q||body.question,1,500,"q")},${text(body.a||body.answer,1,4000,"a")}) returning id`);
+      return json(req,{id:f.id},201);
+    }
+    const faqRoute=path.match(/^\/api\/setup\/faqs\/([0-9a-f-]{36})$/i);
+    if (faqRoute && method === "DELETE") { const wid=needWs(true);
+      await tx(wsScope(),t=>t`delete from faqs where id=${faqRoute[1]} and workspace_id=${wid}`); return json(req,{ok:true});
+    }
+    if (path === "/api/setup/ai-key" && (method === "PUT" || method === "DELETE")) { needWs(true);
+      return json(req,{ok:true,connected:Boolean(GEMINI_API_KEY),provider:"gemini",message:method==="DELETE"?"Gemini key is managed by Climeam server secret.":"Gemini is already connected by Climeam. No key was saved in browser."});
+    }
+    if (path === "/api/setup/widget" && method === "PUT") { const wid=needWs(true);
+      const origins=Array.isArray(body.allowedOrigins)?body.allowedOrigins.filter(o=>/^https?:\/\/[^/\s]+$/.test(o)).slice(0,20):null;
+      const widget=await tx(wsScope(),async t=>{
+        const [old]=await t`select * from chat_widgets where workspace_id=${wid}`;
+        if(!old){const key="cw_"+b64(crypto.getRandomValues(new Uint8Array(18)));const [w]=await t`insert into chat_widgets(workspace_id,public_key,enabled,allowed_origins,title,colour) values (${wid},${key},${body.enabled!==false},${JSON.stringify(origins||[])}::jsonb,${optText(body.title,120)},${optText(body.colour,20)}) returning public_key as "publicKey",enabled,allowed_origins as "allowedOrigins",title,colour`;return w;}
+        const [w]=await t`update chat_widgets set enabled=${"enabled" in body?Boolean(body.enabled):old.enabled},allowed_origins=${origins?JSON.stringify(origins):JSON.stringify(old.allowed_origins||[])}::jsonb,title=${"title" in body?optText(body.title,120):old.title},colour=${"colour" in body?optText(body.colour,20):old.colour},updated_at=now() where workspace_id=${wid} returning public_key as "publicKey",enabled,allowed_origins as "allowedOrigins",title,colour`;return w;});
+      return json(req,{ok:true,widget});
+    }
+    if (path === "/api/ai/test-reply" && method === "POST") { const wid=needWs();
+      const msg=text(body.message,1,4000,"message");
+      const c=await tx(wsScope(),async t=>{
+        const [w]=await t`select business_name from workspaces where id=${wid}`;
+        const faqs=await t`select question,answer from faqs where workspace_id=${wid} limit 100`;
+        const products=await t`select name,description,price,currency,stock_status,kind from products_services where workspace_id=${wid} and active limit 100`;
+        const [profile]=await t`select * from agent_profiles where workspace_id=${wid}`;
+        const documents=await t`select title,extracted_text from knowledge_documents where workspace_id=${wid} and status='ready' limit 10`.catch(()=>[]);
+        return {businessName:w?.business_name||"Business",faqs,products,profile:profile||null,documents,history:Array.isArray(body.history)?body.history.slice(-10).map(h=>({sender_type:h.from==="customer"?"customer":"ai",body:h.text||""})):[]};});
+      let result=null,by="rules"; try{result=await geminiReply(c,msg);if(result)by="ai";}catch(e){}
+      if(!result)result=ruleReply(c,msg);
+      return json(req,{reply:{text:result.reply,state:body.state||{},by,actions:result.needsHuman?["handover"]:[],warning:null}});
+    }
+    // Channels
+    if (path === "/api/channels" && method === "GET") { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{
+        const v=await workspaceView(t,wid); const allowed=k=>v.services.some(s=>s.service===k&&s.allowed);
+        const rows=await t`select type,external_id,display_name,status,config from channels where workspace_id=${wid}`;
+        const [widget]=await t`select enabled from chat_widgets where workspace_id=${wid}`;
+        const mk=(type,name,key)=>{const r=rows.find(x=>x.type===type);return{type,name,allowed:allowed(key),status:r?.status||"not_connected",externalId:r?.external_id||null,account:r?.display_name||null,error:r?.config?.error||null};};
+        return {server:{meta:Boolean(Deno.env.get("META_APP_ID")),webhookUrl:"https://omfbfzliwmkguhdbuwtc.supabase.co/functions/v1/climeam-api/webhooks/meta"},channels:[mk("whatsapp","WhatsApp","whatsapp"),mk("facebook","Facebook","facebook"),mk("instagram","Instagram","instagram"),{type:"website",name:"Website chat",allowed:allowed("website_chat"),status:widget?.enabled?"connected":"not_connected",externalId:null,account:null,error:null}]};});
+      return json(req,out);
+    }
+    const chanRoute=path.match(/^\/api\/channels\/(whatsapp|facebook|instagram|website)$/);
+    if (chanRoute && method === "PUT") { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      const externalId=text(body.externalId,1,120,"externalId"); const token=text(body.token,10,1000,"token");
+      await tx(wsScope(),async t=>{
+        await t`insert into channels(workspace_id,type,external_id,display_name,status,config) values (${wid},${chanRoute[1]},${externalId},${optText(body.account,120)},'pending',${JSON.stringify({note:"Token saved request received. Meta verification pending.",tokenHint:"saved server side request"})}::jsonb) on conflict(workspace_id,type) do update set external_id=excluded.external_id,status='pending',config=excluded.config,updated_at=now()`;
+        await audit(t,ctx,"channel_connect_requested",wid,{type:chanRoute[1]});});
+      return json(req,{ok:true,status:"pending",message:"Channel details saved. Meta verification is pending, so messages do not go live yet."});
+    }
+    if (chanRoute && method === "DELETE") { const wid=needWs(true);
+      await tx(wsScope(),async t=>{await t`update channels set status='disconnected',config='{}'::jsonb,updated_at=now() where workspace_id=${wid} and type=${chanRoute[1]}`;await audit(t,ctx,"channel_disconnected",wid,{type:chanRoute[1]});});
+      return json(req,{ok:true});
+    }
+    // Inbox
+    const convShape=(c)=>({id:c.id,contactId:c.contact_id,name:c.name||"Website visitor",phone:c.phone||null,channel:c.channel==="website"?"Website":c.channel,status:c.status,aiPaused:c.ai_paused,humanReason:c.human_reason,aiReplies:c.ai_replies_count,counted:c.counted_conversations,lastMessage:c.last_message||null,lastMessageAt:c.last_message_at,unread:c.unread||0,notSent:Boolean(c.not_sent),readAt:c.team_read_at,createdAt:c.created_at});
+    if (path === "/api/inbox/conversations" && method === "GET") { const wid=needWs();
+      const rows=await tx(wsScope(),t=>t`select cv.*,c.name,c.phone,(select body from messages m where m.conversation_id=cv.id order by m.created_at desc limit 1) as last_message,(select count(*)::int from messages m where m.conversation_id=cv.id and m.sender_type='customer' and (cv.team_read_at is null or m.created_at>cv.team_read_at)) as unread,(select delivery in ('failed','not_connected') from messages m where m.conversation_id=cv.id and m.sender_type in ('ai','human') order by m.created_at desc limit 1) as not_sent from conversations cv left join contacts c on c.id=cv.contact_id where cv.workspace_id=${wid} order by cv.last_message_at desc nulls last limit 200`);
+      return json(req,{conversations:rows.map(convShape)});
+    }
+    const convRoute=path.match(/^\/api\/inbox\/conversations\/([0-9a-f-]{36})(\/reply)?$/i);
+    if (convRoute && method === "GET" && !convRoute[2]) { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{
+        const [c]=await t`select cv.*,ct.name,ct.phone from conversations cv left join contacts ct on ct.id=cv.contact_id where cv.id=${convRoute[1]} and cv.workspace_id=${wid}`;
+        if(!c)err(404,"not_found","Chat not found.");
+        const msgs=await t`select id,sender_type,body,delivery,author_id,created_at from messages where workspace_id=${wid} and conversation_id=${c.id} order by created_at limit 500`;
+        return {conversation:convShape(c),messages:msgs.map(m=>({id:m.id,from:m.sender_type,text:m.body,at:m.created_at,delivery:m.delivery,author:m.sender_type==="human"?"Team":null,by:m.sender_type==="ai"?"ai":null}))};});
+      return json(req,out);
+    }
+    if (convRoute && method === "PATCH" && !convRoute[2]) { const wid=needWs(true);
+      await tx(wsScope(),async t=>{
+        if(body.read===true)await t`update conversations set team_read_at=now() where id=${convRoute[1]} and workspace_id=${wid}`;
+        if(body.read===false)await t`update conversations set team_read_at=null where id=${convRoute[1]} and workspace_id=${wid}`;
+        if("aiPaused" in body)await t`update conversations set ai_paused=${Boolean(body.aiPaused)},human_reason=${body.aiPaused?null:null},updated_at=now() where id=${convRoute[1]} and workspace_id=${wid}`;
+        if(body.status)await t`update conversations set status=${String(body.status).slice(0,40)},human_reason=null,updated_at=now() where id=${convRoute[1]} and workspace_id=${wid}`;});
+      return json(req,{ok:true});
+    }
+    if (convRoute && method === "POST" && convRoute[2]) { const wid=needWs(true); const txt=text(body.text,1,4000,"text");
+      const out=await tx(wsScope(),async t=>{
+        const [c]=await t`select * from conversations where id=${convRoute[1]} and workspace_id=${wid}`; if(!c)err(404,"not_found","Chat not found.");
+        const delivery=c.channel==="website"?"sent":"not_connected";
+        const [m]=await t`insert into messages(workspace_id,conversation_id,sender_type,body,delivery,author_id) values (${wid},${c.id},'human',${txt},${delivery},${ctx.user.id}) returning id`;
+        await t`update conversations set ai_paused=true,status='open',human_reason=null,team_read_at=now(),last_message_at=now(),updated_at=now() where id=${c.id}`;
+        return {id:m.id,delivery};});
+      return json(req,out,201);
+    }
+    // CRM detail/tasks/import/notes
+    if (path === "/api/crm/contacts/import" && method === "POST") { const wid=needWs(true); let added=0,changed=0;
+      const items=Array.isArray(body.items)?body.items.slice(0,500):[];
+      await tx(wsScope(),async t=>{for(const x of items){const name=optText(x.name||x.phone||x.email,120);if(!name)continue;
+        const [old]=await t`select id from contacts where workspace_id=${wid} and ((${optText(x.phone,40)}::text is not null and phone=${optText(x.phone,40)}) or (${optText(x.email,200)}::text is not null and lower(email)=lower(${optText(x.email,200)}))) limit 1`;
+        if(old){await t`update contacts set name=${name},phone=coalesce(phone,${optText(x.phone,40)}),email=coalesce(email,${optText(x.email,200)}),address=coalesce(${optText(x.address,300)},address),opt_in_at=${body.optIn?new Date().toISOString():null}::timestamptz,updated_at=now() where id=${old.id}`;changed++;}
+        else{await t`insert into contacts(workspace_id,name,phone,email,channel,stage,address,opt_in_at) values (${wid},${name},${optText(x.phone,40)},${optText(x.email,200)},${optText(x.channel,40)||"import"},'new',${optText(x.address,300)},${body.optIn?new Date().toISOString():null}::timestamptz)`;added++;}}
+        await audit(t,ctx,"contacts_imported",wid,{added,changed});});
+      return json(req,{added,changed});
+    }
+    const contactRoute=path.match(/^\/api\/crm\/contacts\/([0-9a-f-]{36})(\/notes)?$/i);
+    if (contactRoute && method === "GET" && !contactRoute[2]) { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{
+        const [c]=await t`select id,name,phone,email,channel,stage,address,opt_in_at as "optInAt",opted_out_at as "optedOutAt",assigned_to as "assignedTo",created_at as "createdAt" from contacts where id=${contactRoute[1]} and workspace_id=${wid}`;
+        if(!c)err(404,"not_found","Contact not found.");
+        const tags=await t`select tg.name from contact_tags ct join tags tg on tg.id=ct.tag_id where ct.contact_id=${c.id} and ct.workspace_id=${wid}`.catch(()=>[]);
+        const notes=await t`select n.id,n.body as text,coalesce(u.full_name,u.email,'Team') as by,n.created_at as at from contact_notes n left join users u on u.id=n.author_id where n.workspace_id=${wid} and n.contact_id=${c.id} order by n.created_at desc limit 100`;
+        const chats=await t`select id,channel,status,last_message_at as at from conversations where workspace_id=${wid} and contact_id=${c.id} order by last_message_at desc limit 20`;
+        const bookings=await t`select id,reference,service_name as service,starts_at as "startsAt",starts_at as at,status from bookings where workspace_id=${wid} and contact_id=${c.id} order by starts_at desc limit 20`;
+        const orders=await t`select id,reference,total::float8 as total,currency,status,created_at as at from orders where workspace_id=${wid} and contact_id=${c.id} order by created_at desc limit 20`;
+        const invoices=await t`select id,number,customer_name as "customerName",total::float8 as total,paid_amount::float8 as "paidAmount",(total-paid_amount)::float8 as "dueAmount",currency,status,due_date as "dueDate",status as "shownStatus" from customer_invoices where workspace_id=${wid} and contact_id=${c.id} order by created_at desc limit 20`;
+        return {contact:{...c,tags:tags.map(x=>x.name),notes,assignedName:null},chats,bookings,orders,invoices};});
+      return json(req,out);
+    }
+    if (contactRoute && method === "PATCH" && !contactRoute[2]) { const wid=needWs(true);
+      const out=await tx(wsScope(),async t=>{
+        const [old]=await t`select * from contacts where id=${contactRoute[1]} and workspace_id=${wid}`; if(!old)err(404,"not_found","Contact not found.");
+        const [c]=await t`update contacts set name=${optText(body.name,120)||old.name},phone=${"phone" in body?optText(body.phone,40):old.phone},email=${"email" in body?optText(body.email,200):old.email},address=${"address" in body?optText(body.address,300):old.address},stage=${["new","contacted","booked","ordered","won","lost"].includes(body.stage)?body.stage:old.stage},opt_in_at=${"optIn" in body?(body.optIn?new Date().toISOString():null):old.opt_in_at}::timestamptz,opted_out_at=${body.optIn?null:old.opted_out_at}::timestamptz,updated_at=now() where id=${old.id} returning id,name,phone,email,channel,stage,address,opt_in_at as "optInAt",opted_out_at as "optedOutAt",created_at as "createdAt"`;
+        if(Array.isArray(body.tags)){await t`delete from contact_tags where contact_id=${old.id} and workspace_id=${wid}`.catch(()=>{});
+          for(const name of body.tags.slice(0,20)){const [tag]=await t`insert into tags(workspace_id,name) values (${wid},${String(name).slice(0,60)}) on conflict(workspace_id,name) do update set name=excluded.name returning id`;await t`insert into contact_tags(contact_id,tag_id,workspace_id) values (${old.id},${tag.id},${wid}) on conflict do nothing`.catch(()=>{});}}
+        return {...c,tags:Array.isArray(body.tags)?body.tags:[],notes:[]};});
+      return json(req,{contact:out});
+    }
+    if (contactRoute && method === "DELETE" && !contactRoute[2]) { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      await tx(wsScope(),async t=>{await t`delete from contacts where id=${contactRoute[1]} and workspace_id=${wid}`;await audit(t,ctx,"contact_deleted",wid,{contactId:contactRoute[1]});});
+      return json(req,{ok:true});
+    }
+    if (contactRoute && method === "POST" && contactRoute[2]) { const wid=needWs(true);
+      const [n]=await tx(wsScope(),t=>t`insert into contact_notes(workspace_id,contact_id,author_id,body) values (${wid},${contactRoute[1]},${ctx.user.id},${text(body.text,1,4000,"text")}) returning id,body as text,created_at as at`);
+      return json(req,{note:{...n,by:ctx.user.name||ctx.user.email}},201);
+    }
+    if (path === "/api/crm/tasks" && method === "GET") { const wid=needWs();
+      const tasks=await tx(wsScope(),t=>t`select id,title,contact_id as "contactId",due_at as "dueAt",status,created_at as "createdAt" from tasks where workspace_id=${wid} order by status,due_at nulls last,created_at desc limit 200`);
+      return json(req,{tasks});
+    }
+    if (path === "/api/crm/tasks" && method === "POST") { const wid=needWs(true);
+      const [task]=await tx(wsScope(),t=>t`insert into tasks(workspace_id,contact_id,title,due_at,status) values (${wid},${UUID.test(body.contactId||"")?body.contactId:null},${text(body.title,1,300,"title")},${body.dueAt||null}::timestamptz,'open') returning id,title,contact_id as "contactId",due_at as "dueAt",status`);
+      return json(req,{task},201);
+    }
+    const taskRoute=path.match(/^\/api\/crm\/tasks\/([0-9a-f-]{36})$/i);
+    if (taskRoute && method === "PATCH") { const wid=needWs(true);
+      await tx(wsScope(),t=>t`update tasks set status=${body.done?"done":"open"},updated_at=now() where id=${taskRoute[1]} and workspace_id=${wid}`);
+      return json(req,{ok:true});
+    }
+    // Bookings slots/patch, orders patch/check
+    if (path === "/api/bookings/slots" && method === "GET") { const wid=needWs();
+      const date=url.searchParams.get("date")||"";
+      if(!/^\d{4}-\d\d-\d\d$/.test(date)) return json(req,{times:[]});
+      const out=await tx(wsScope(),async t=>{
+        const [p]=await t`select hours,slot_minutes,slot_capacity from agent_profiles where workspace_id=${wid}`;
+        const [w]=await t`select timezone from workspaces where id=${wid}`;
+        const day=["sun","mon","tue","wed","thu","fri","sat"][new Date(date+"T12:00:00Z").getUTCDay()];
+        const hours=p?.hours?.[day]||p?.hours?.[day.slice(0,2)]||["09:00","17:00"];
+        if(!hours||hours[0]>=hours[1])return{times:[]};
+        const taken=await t`select starts_at from bookings where workspace_id=${wid} and status in ('confirmed','rescheduled') and starts_at::date=${date}::date`;
+        const takenMap={};taken.forEach(b=>{const k=new Date(b.starts_at).toISOString().slice(11,16);takenMap[k]=(takenMap[k]||0)+1;});
+        const times=[];let cur=Number(hours[0].slice(0,2))*60+Number(hours[0].slice(3,5));const end=Number(hours[1].slice(0,2))*60+Number(hours[1].slice(3,5));const step=p?.slot_minutes||60;
+        while(cur+step<=end){const hh=String(Math.floor(cur/60)).padStart(2,"0")+":"+String(cur%60).padStart(2,"0");if((takenMap[hh]||0)<(p?.slot_capacity||1))times.push(hh);cur+=step;}
+        return{times,timezone:w?.timezone};});
+      return json(req,out);
+    }
+    const bookingRoute=path.match(/^\/api\/bookings\/([0-9a-f-]{36})$/i);
+    if (bookingRoute && method === "PATCH") { const wid=needWs(true);
+      await tx(wsScope(),async t=>{
+        const [old]=await t`select * from bookings where id=${bookingRoute[1]} and workspace_id=${wid}`;if(!old)err(404,"not_found","Booking not found.");
+        if(body.date&&body.time){const starts=new Date(`${body.date}T${body.time}:00`);const dur=old.ends_at&&old.starts_at?(new Date(old.ends_at)-new Date(old.starts_at)):3600000;
+          await t`update bookings set starts_at=${starts.toISOString()},ends_at=${new Date(starts.getTime()+dur).toISOString()},status='rescheduled',updated_at=now() where id=${old.id}`;}
+        else if(body.status)await t`update bookings set status=${String(body.status).slice(0,40)},updated_at=now() where id=${old.id}`;
+        await audit(t,ctx,"booking_changed",wid,{bookingId:old.id});});
+      return json(req,{ok:true});
+    }
+    if (path === "/api/orders/check" && method === "GET") { const wid=needWs();
+      const phone=(url.searchParams.get("phone")||"").replace(/\D/g,"").slice(-9);
+      if(phone.length<7)err(400,"invalid_input","Enter a full phone number.",{phone:"Enter a full phone number."});
+      const rows=await tx(wsScope(),t=>t`select o.status,o.created_at from orders o left join contacts c on c.id=o.contact_id where o.workspace_id=${wid} and right(regexp_replace(coalesce(c.phone,''),'\\D','','g'),9)=${phone} order by o.created_at desc`);
+      const delivered=rows.filter(r=>r.status==="delivered").length,cancelled=rows.filter(r=>r.status==="cancelled").length;
+      return json(req,{orders:rows.length,delivered,cancelled,last:rows[0]?.created_at||null,advice:!rows.length?"No past orders. Call the customer before you send a large order.":cancelled>delivered?"More cancelled than delivered orders. Ask for part payment first.":"Past orders look normal."});
+    }
+    const orderRoute=path.match(/^\/api\/orders\/([0-9a-f-]{36})$/i);
+    if (orderRoute && method === "PATCH") { const wid=needWs(true);
+      await tx(wsScope(),async t=>{await t`update orders set status=${String(body.status||"pending").slice(0,40)},updated_at=now() where id=${orderRoute[1]} and workspace_id=${wid}`;await audit(t,ctx,"order_changed",wid,{orderId:orderRoute[1],status:body.status});});
+      return json(req,{ok:true});
+    }
+    // Customer invoices detail/actions/settings
+    const invShape2=(i,items=[])=>({id:i.id,number:i.number,contactId:i.contact_id,orderId:i.order_id,bookingId:i.booking_id,orderReference:i.order_reference||null,bookingReference:i.booking_reference||null,customerName:i.customer_name,phone:i.phone,email:i.email,address:i.address,currency:i.currency,subtotal:Number(i.subtotal),discount:Number(i.discount),taxLabel:i.tax_label,taxRate:Number(i.tax_rate),taxAmount:Number(i.tax_amount),deliveryCharge:Number(i.delivery_charge),total:Number(i.total),paidAmount:Number(i.paid_amount),dueAmount:Math.round((Number(i.total)-Number(i.paid_amount))*100)/100,status:i.status,shownStatus:i.status==="sent"&&i.due_date&&new Date(i.due_date)<new Date()?"overdue":i.status,issueDate:i.issue_date,dueDate:i.due_date,notes:i.notes,sentAt:i.sent_at,createdAt:i.created_at,items,payments:[]});
+    const custPdf=path.match(/^\/api\/invoices\/([0-9a-f-]{36})\/pdf$/i);
+    if (custPdf && method === "GET") { const wid=needWs();
+      const inv=await tx(wsScope(),async t=>{const [i]=await t`select * from customer_invoices where id=${custPdf[1]} and workspace_id=${wid}`;if(!i)return null;
+        const items=await t`select name,quantity::float8 as quantity,unit_price::float8 as "unitPrice" from customer_invoice_items where invoice_id=${i.id} order by position`;return invShape2(i,items);});
+      if(!inv)err(404,"not_found","Invoice not found.");
+      const esc=(x)=>String(x??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+      const html=`<!doctype html><title>${esc(inv.number)}</title><style>body{font-family:Arial,sans-serif;margin:40px;color:#101A22}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:10px;text-align:left}.r{text-align:right}</style><h1>Invoice ${esc(inv.number)}</h1><p>${esc(inv.customerName)}<br>Status: ${esc(inv.shownStatus)}<br>Due: ${esc(inv.dueDate||"")}</p><table><tr><th>Item</th><th class=r>Qty</th><th class=r>Amount</th></tr>${inv.items.map(x=>`<tr><td>${esc(x.name)}</td><td class=r>${x.quantity}</td><td class=r>${esc(inv.currency)} ${(x.quantity*x.unitPrice).toFixed(2)}</td></tr>`).join("")}<tr><td colspan=2><b>Total</b></td><td class=r><b>${esc(inv.currency)} ${inv.total.toFixed(2)}</b></td></tr><tr><td colspan=2>Due</td><td class=r>${esc(inv.currency)} ${inv.dueAmount.toFixed(2)}</td></tr></table><script>print()</script>`;
+      return new Response(html,{headers:{...cors(req),"Content-Type":"text/html; charset=utf-8","Content-Disposition":`attachment; filename="${inv.number}.html"`}});
+    }
+    const custInv=path.match(/^\/api\/invoices\/([0-9a-f-]{36})(\/(payments|cancel|send))?$/i);
+    if (custInv && method === "GET" && !custInv[2]) { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{
+        const [i]=await t`select ci.*,o.reference as order_reference,b.reference as booking_reference from customer_invoices ci left join orders o on o.id=ci.order_id left join bookings b on b.id=ci.booking_id where ci.id=${custInv[1]} and ci.workspace_id=${wid}`;
+        if(!i)err(404,"not_found","Invoice not found.");
+        const items=await t`select name,quantity::float8 as quantity,unit_price::float8 as "unitPrice" from customer_invoice_items where workspace_id=${wid} and invoice_id=${i.id} order by position`;
+        const payments=await t`select amount::float8 as amount,method,note,created_at as at from customer_invoice_payments where workspace_id=${wid} and invoice_id=${i.id} order by created_at`;
+        const [w]=await t`select business_name from workspaces where id=${wid}`;const [s]=await t`select * from invoice_settings where workspace_id=${wid}`;const [p]=await t`select phone,address from agent_profiles where workspace_id=${wid}`;
+        const inv=invShape2(i,items);inv.payments=payments;
+        return {invoice:inv,business:{name:w?.business_name,address:s?.business_address||p?.address||"",phone:p?.phone||"",taxId:s?.tax_id||"",footer:s?.footer||"Thank you for your business."}};});
+      return json(req,out);
+    }
+    if (custInv && method === "PATCH" && !custInv[2]) { const wid=needWs(true);
+      const out=await tx(wsScope(),async t=>{
+        const [old]=await t`select * from customer_invoices where id=${custInv[1]} and workspace_id=${wid} for update`;if(!old)err(404,"not_found","Invoice not found.");
+        if(old.status!=="draft")err(409,"not_draft","Only a draft can be changed.");
+        const items=body.items?itemsOf(body):await t`select name,quantity::float8 as quantity,unit_price::float8 as "unitPrice" from customer_invoice_items where invoice_id=${old.id} order by position`;
+        const subtotal=items.reduce((n,x)=>n+x.quantity*x.unitPrice,0),discount=money(body.discount??old.discount,"discount"),delivery=money(body.deliveryCharge??old.delivery_charge,"deliveryCharge"),taxRate=Number(body.taxRate??old.tax_rate),taxAmount=Math.round(Math.max(0,subtotal-discount)*taxRate)/100,total=Math.max(0,subtotal-discount+taxAmount+delivery);
+        const [i]=await t`update customer_invoices set customer_name=${optText(body.customerName,120)||old.customer_name},phone=${"phone" in body?optText(body.phone,40):old.phone},email=${"email" in body?optText(body.email,200):old.email},address=${"address" in body?optText(body.address,300):old.address},subtotal=${subtotal},discount=${discount},tax_rate=${taxRate},tax_amount=${taxAmount},delivery_charge=${delivery},total=${total},due_date=${body.dueDate||old.due_date}::date,notes=${"notes" in body?optText(body.notes,2000):old.notes},updated_at=now() where id=${old.id} returning *`;
+        if(body.items){await t`delete from customer_invoice_items where invoice_id=${old.id}`;let pos=1;for(const x of items)await t`insert into customer_invoice_items(workspace_id,invoice_id,position,name,quantity,unit_price) values (${wid},${old.id},${pos++},${x.name},${x.quantity},${x.unitPrice})`;}
+        return invShape2(i,items);});
+      return json(req,{invoice:out});
+    }
+    if (custInv && method === "POST" && custInv[3] === "payments") { const wid=needWs(true);
+      const out=await tx(wsScope(),async t=>{
+        const [old]=await t`select * from customer_invoices where id=${custInv[1]} and workspace_id=${wid} for update`;if(!old)err(404,"not_found","Invoice not found.");
+        if(old.status==="cancelled")err(409,"cancelled","This invoice is cancelled.");
+        const amount=Math.round(Number(body.amount)*100)/100;if(!amount)err(400,"invalid_input","Enter an amount.",{amount:"Enter an amount."});
+        const paid=Math.round((Number(old.paid_amount)+amount)*100)/100;if(paid<0||paid>Number(old.total))err(400,"invalid_input","Check amount.",{amount:"Check amount."});
+        const status=paid>=Number(old.total)?"paid":paid>0?"partially_paid":"sent";
+        await t`insert into customer_invoice_payments(workspace_id,invoice_id,amount,method,note,recorded_by) values (${wid},${old.id},${amount},${optText(body.method,60)||"cash"},${optText(body.note,500)},${ctx.user.id})`;
+        const [i]=await t`update customer_invoices set paid_amount=${paid},status=${status},updated_at=now() where id=${old.id} returning *`;
+        if(old.order_id)await t`update orders set payment_status=${status==="paid"?"paid":status==="partially_paid"?"partially_paid":"unpaid"},updated_at=now() where id=${old.order_id}`;
+        await audit(t,ctx,"invoice_paid",wid,{invoiceId:old.id,amount});return invShape2(i);});
+      return json(req,{invoice:out});
+    }
+    if (custInv && method === "POST" && custInv[3] === "cancel") { const wid=needWs(true);
+      const out=await tx(wsScope(),async t=>{const [old]=await t`select * from customer_invoices where id=${custInv[1]} and workspace_id=${wid}`;if(!old)err(404,"not_found","Invoice not found.");
+        if(Number(old.paid_amount)>0)err(409,"has_payment","Refund the payment first, then cancel.");
+        const [i]=await t`update customer_invoices set status='cancelled',updated_at=now() where id=${old.id} returning *`;return invShape2(i);});
+      return json(req,{invoice:out});
+    }
+    if (custInv && method === "POST" && custInv[3] === "send") { const wid=needWs(true);
+      const out=await tx(wsScope(),async t=>{const [old]=await t`select * from customer_invoices where id=${custInv[1]} and workspace_id=${wid}`;if(!old)err(404,"not_found","Invoice not found.");
+        if(old.status==="cancelled")err(409,"cancelled","This invoice is cancelled.");
+        if(body.by==="email"&&!Deno.env.get("EMAIL_PROVIDER_API_KEY"))err(409,"not_connected","No email service is connected. Download or print the invoice and send it yourself.");
+        if(body.by==="chat"){const [c]=await t`select id from conversations where workspace_id=${wid} and contact_id=${old.contact_id} and channel='website' order by last_message_at desc limit 1`;
+          if(!c)err(409,"not_connected","Social channels are not connected. This works for customers with an open website chat.");
+          await t`insert into messages(workspace_id,conversation_id,sender_type,body,delivery,author_id) values (${wid},${c.id},'human',${"Invoice "+old.number+". Total: "+old.total+" "+old.currency+"."},'sent',${ctx.user.id})`;}
+        const [i]=await t`update customer_invoices set status=${old.status==="draft"?"sent":old.status},sent_at=now(),updated_at=now() where id=${old.id} returning *`;return invShape2(i);});
+      return json(req,{invoice:out});
+    }
+    if (path === "/api/invoice-settings" && method === "GET") { const wid=needWs();
+      const [s]=await tx(wsScope(),t=>t`select prefix,auto_from_order as "autoFromOrder",tax_label as "taxLabel",tax_rate::float8 as "taxRate",due_days as "dueDays",business_address as "businessAddress",tax_id as "taxId",footer from invoice_settings where workspace_id=${wid}`);
+      return json(req,{settings:s||{prefix:"INV",autoFromOrder:true,taxLabel:"VAT",taxRate:0,dueDays:7,businessAddress:"",taxId:"",footer:"Thank you for your business."},emailConnected:Boolean(Deno.env.get("EMAIL_PROVIDER_API_KEY"))});
+    }
+    if (path === "/api/invoice-settings" && method === "PUT") { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      if(!/^[A-Z]{2,6}$/.test(body.prefix||""))err(400,"invalid_input","Use 2 to 6 capital letters.",{prefix:"Use 2 to 6 capital letters."});
+      await tx(wsScope(),async t=>{await t`insert into invoice_settings(workspace_id,prefix,auto_from_order,tax_label,tax_rate,due_days,business_address,tax_id,footer) values (${wid},${body.prefix},${Boolean(body.autoFromOrder)},${optText(body.taxLabel,20)||"VAT"},${Math.min(100,Math.max(0,Number(body.taxRate)||0))},${Math.min(365,Math.max(0,Number(body.dueDays)||7))},${optText(body.businessAddress,500)},${optText(body.taxId,100)},${optText(body.footer,500)}) on conflict(workspace_id) do update set prefix=excluded.prefix,auto_from_order=excluded.auto_from_order,tax_label=excluded.tax_label,tax_rate=excluded.tax_rate,due_days=excluded.due_days,business_address=excluded.business_address,tax_id=excluded.tax_id,footer=excluded.footer,updated_at=now()`;
+        await audit(t,ctx,"invoice_settings_changed",wid,{});});
+      return json(req,{ok:true});
+    }
+    // Small lists: quick replies, templates, flows, campaigns, support
+    const smallDefs={
+      "quick-replies":{table:"quick_replies",cols:"id,title,body,created_at as \"createdAt\""},
+      "templates":{table:"message_templates",cols:"id,name,channel,body,approval_status as status,created_at as \"createdAt\""},
+      "flows":{table:"chatbot_flows",cols:"id,name,definition,enabled,created_at as \"createdAt\""},
+      "campaigns":{table:"campaigns",cols:"id,name,channel,body,status,audience_rules,created_at as \"createdAt\""},
+      "support":{table:"support_tickets",cols:"id,subject,body,status,created_at as \"createdAt\""},
+    };
+    const smallRoute=path.match(/^\/api\/(quick-replies|templates|flows|campaigns|support)(?:\/([0-9a-f-]{36}))?(\/send)?$/i);
+    if (smallRoute && !smallRoute[3]) { const kind=smallRoute[1],def=smallDefs[kind],wid=needWs(method!=="GET");
+      if(method==="GET"&&!smallRoute[2]){
+        const items=await tx(wsScope(),t=>t.unsafe(`select ${def.cols} from ${def.table} where workspace_id=$1 order by created_at desc limit 200`,[wid]));
+        if(kind==="campaigns"){const audience=await tx(wsScope(),t=>t`select stage,count(*)::int as total,count(*) filter(where opt_in_at is not null and opted_out_at is null)::int as allowed,count(*) filter(where opted_out_at is not null)::int as "optedOut" from contacts where workspace_id=${wid} group by stage`);
+          return json(req,{items:items.map(c=>({...c,stage:c.audience_rules?.stage||"all"})),audience});}
+        return json(req,{items});
+      }
+      if(method==="POST"&&!smallRoute[2]){
+        const out=await tx(wsScope(),async t=>{
+          if(kind==="quick-replies"){const [x]=await t`insert into quick_replies(workspace_id,title,body) values (${wid},${text(body.title,1,120,"title")},${text(body.body,1,4000,"body")}) returning id`;return{id:x.id};}
+          if(kind==="templates"){const [x]=await t`insert into message_templates(workspace_id,name,channel,body,approval_status) values (${wid},${text(body.name,1,120,"name")},${optText(body.channel,40)||"whatsapp"},${text(body.body,1,4000,"body")},'draft') returning id`;return{id:x.id};}
+          if(kind==="flows"){const keywords=Array.isArray(body.keywords)?body.keywords.slice(0,20):[];if(!keywords.length)err(400,"invalid_input","Add at least one word.",{keywords:"Add at least one word."});
+            const [x]=await t`insert into chatbot_flows(workspace_id,name,definition,enabled) values (${wid},${text(body.name,1,120,"name")},${JSON.stringify({keywords,reply:text(body.reply,1,4000,"reply")})}::jsonb,true) returning id`;return{id:x.id};}
+          if(kind==="campaigns"){const [x]=await t`insert into campaigns(workspace_id,name,channel,body,status,audience_rules) values (${wid},${text(body.name,1,120,"name")},'whatsapp',${text(body.body,1,4000,"body")},'draft',${JSON.stringify({stage:body.stage||"all"})}::jsonb) returning id`;return{id:x.id};}
+          const [x]=await t`insert into support_tickets(workspace_id,subject,body,status,created_by) values (${wid},${text(body.subject,1,200,"subject")},${text(body.body,1,4000,"body")},'open',${ctx.user.id}) returning id`;return{id:x.id};});
+        return json(req,out,201);
+      }
+      if(method==="PATCH"&&smallRoute[2]&&kind==="flows"){
+        await tx(wsScope(),t=>t`update chatbot_flows set enabled=${Boolean(body.enabled)},updated_at=now() where id=${smallRoute[2]} and workspace_id=${wid}`);
+        return json(req,{ok:true});
+      }
+      if(method==="DELETE"&&smallRoute[2]){
+        await tx(wsScope(),t=>t.unsafe(`delete from ${def.table} where id=$1 and workspace_id=$2`,[smallRoute[2],wid]));
+        return json(req,{ok:true});
+      }
+    }
+    if (smallRoute && smallRoute[3] && method === "POST") { needWs(true);
+      return json(req,{error:"not_connected",message:"Sending campaigns needs a live WhatsApp account and a message template that Meta has approved. The draft is kept."},409);
+    }
+    if (path === "/api/automations" && method === "GET") { const wid=needWs();
+      const AUTO={new_lead_task:"New lead: make a call task for the team",quiet_lead_task:"Quiet lead: make a follow-up task after 3 days",booking_reminder:"Booking: email a reminder one day before"};
+      const rows=await tx(wsScope(),t=>t`select trigger_type,enabled from automations where workspace_id=${wid}`).catch(()=>[]);
+      return json(req,{items:Object.keys(AUTO).map(k=>({type:k,name:AUTO[k],enabled:Boolean(rows.find(r=>r.trigger_type===k)?.enabled)})),emailConnected:Boolean(Deno.env.get("EMAIL_PROVIDER_API_KEY"))});
+    }
+    if (path === "/api/automations" && method === "PUT") { const wid=needWs(true);
+      await tx(wsScope(),async t=>{const [old]=await t`select id from automations where workspace_id=${wid} and trigger_type=${String(body.type||"")}`;
+        if(old)await t`update automations set enabled=${Boolean(body.enabled)},updated_at=now() where id=${old.id}`;
+        else await t`insert into automations(workspace_id,name,trigger_type,config,enabled) values (${wid},${String(body.type||"automation")},${String(body.type||"")},'{}'::jsonb,${Boolean(body.enabled)})`;
+        await audit(t,ctx,"automation_changed",wid,{type:body.type,enabled:Boolean(body.enabled)});});
+      return json(req,{ok:true});
+    }
+    if (path === "/api/reports" && method === "GET") { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{
+        const days=await t`select d::date as day,(select count(*)::int from messages m where m.workspace_id=${wid} and m.sender_type='customer' and m.created_at::date=d::date) as received,(select count(*)::int from messages m where m.workspace_id=${wid} and m.sender_type='ai' and m.created_at::date=d::date) as ai from generate_series(current_date-13,current_date,'1 day') d order by d`;
+        const channels=await t`select initcap(channel) as channel,count(*)::int as chats,coalesce(sum(ai_replies_count),0)::int as "aiReplies" from conversations where workspace_id=${wid} group by channel`;
+        const stages=await t`select stage,count(*)::int as n from contacts where workspace_id=${wid} group by stage`;
+        const [tot]=await t`select (select count(*)::int from contacts where workspace_id=${wid}) as leads,(select count(*)::int from bookings where workspace_id=${wid}) as bookings,(select count(*)::int from orders where workspace_id=${wid} and status<>'cancelled') as orders,coalesce((select sum(total) from orders where workspace_id=${wid} and status<>'cancelled'),0)::float8 as "orderValue",(select count(*)::int from conversations where workspace_id=${wid} and human_reason is not null) as "toPeople",(select count(*)::int from (select contact_id from orders where workspace_id=${wid} and contact_id is not null group by contact_id having count(*)>1) x) as "repeatCustomers"`;
+        return {rule:"1 conversation = same customer, same channel, 24 hours, up to 10 AI replies.",days:days.map(d=>({day:String(d.day).slice(0,10),received:d.received,ai:d.ai})),channels,stages,totals:tot};});
+      return json(req,out);
+    }
+    // ERP
+    const ERP_SYSTEMS=[["hubspot","HubSpot"],["salesforce","Salesforce"],["zoho","Zoho CRM"],["gohighlevel","GoHighLevel"],["odoo","Odoo"],["erpnext","ERPNext"],["sap","SAP S/4HANA"],["custom","Custom ERP/CRM (API or webhook)"]].map(([key,name])=>({key,name,objects:key==="custom"?["contacts","leads","orders","bookings","invoices","products","payments"]:["contacts","orders"],receives:["contacts"],needsUrl:key==="custom"?"https://api.yourcompany.com/climeam":null,secrets:[["token","API key / token"]],settings:[],mapping:{contacts:{phone:"phone",email:"email",address:"address"}}}));
+    if (path === "/api/erp" && method === "GET") { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{const v=await workspaceView(t,wid);
+        const connections=await t`select id,system,label,direction,base_url as "baseUrl",settings,field_map as "fieldMap",objects,status,last_sync_at as "lastSyncAt",last_error as "lastError",null as "keyHint" from erp_connections where workspace_id=${wid} order by created_at`;
+        return {allowed:v.services.some(s=>s.service==="erp_sync"&&s.allowed),systems:ERP_SYSTEMS,fields:{contacts:["name","phone","email","address","stage","channel"],orders:["reference","name","phone","total","currency","status","address","items","createdAt"],bookings:["reference","name","phone","service","startsAt","status"],invoices:["number","customerName","phone","email","total","paidAmount","currency","status","dueDate"],products:["name","price","unit","kind","description"],leads:["name","phone","email","stage","channel"],payments:["invoiceNumber","amount","method","createdAt"]},connections};});
+      return json(req,out);
+    }
+    const erpPut=path.match(/^\/api\/erp\/([a-z]+)$/);
+    if (erpPut && method === "PUT") { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      const sys=ERP_SYSTEMS.find(s=>s.key===erpPut[1]); if(!sys)err(404,"not_found","System not found.");
+      if(!Array.isArray(body.objects)||!body.objects.length)err(400,"invalid_input","Choose at least one record type.");
+      const [c]=await tx(wsScope(),t=>t`insert into erp_connections(workspace_id,system,label,direction,base_url,settings,field_map,objects,status) values (${wid},${sys.key},${sys.name},${optText(body.direction,20)||"both"},${optText(body.baseUrl,500)},${JSON.stringify(body.settings||{})}::jsonb,${JSON.stringify(body.fieldMap||{})}::jsonb,${JSON.stringify(body.objects)}::jsonb,'not_tested') on conflict(workspace_id,system) do update set direction=excluded.direction,base_url=excluded.base_url,settings=excluded.settings,field_map=excluded.field_map,objects=excluded.objects,status='not_tested',updated_at=now() returning id`);
+      return json(req,{id:c.id});
+    }
+    const erpRoute=path.match(/^\/api\/erp\/([0-9a-f-]{36})\/(test|sync|disconnect|log)$/i);
+    if (erpRoute) { const wid=needWs(method!=="GET");
+      if(erpRoute[2]==="log"&&method==="GET"){
+        const log=await tx(wsScope(),t=>t`select id,direction,object,ok,records,message,created_at as at from erp_sync_log where workspace_id=${wid} and connection_id=${erpRoute[1]} order by created_at desc limit 100`);
+        return json(req,{log});
+      }
+      if(method==="POST"){
+        const out=await tx(wsScope(),async t=>{
+          const [c]=await t`select * from erp_connections where id=${erpRoute[1]} and workspace_id=${wid}`;if(!c)err(404,"not_found","Connection not found.");
+          if(erpRoute[2]==="disconnect"){await t`update erp_connections set status='disconnected',updated_at=now() where id=${c.id}`;await audit(t,ctx,"erp_disconnected",wid,{system:c.system});return{ok:true};}
+          const message="Connection saved. Live "+c.label+" sync is not enabled yet, so no records were sent or received.";
+          await t`insert into erp_sync_log(workspace_id,connection_id,direction,object,ok,records,message) values (${wid},${c.id},${erpRoute[2]==="test"?"test":c.direction},null,false,0,${message})`;
+          await t`update erp_connections set status='not_tested',last_error=${message},updated_at=now() where id=${c.id}`;
+          return {ok:false,message,pushed:0,pulled:0,errors:[message]};});
+        return json(req,out);
+      }
+    }
+    // Team
+    if (path === "/api/team" && method === "GET") { const wid=needWs();
+      const out=await tx(wsScope(),async t=>{
+        const members=await t`select m.id,coalesce(u.full_name,u.email) as name,u.email,m.role,(u.mfa_enabled_at is not null) as "mfaEnabled" from team_members m join users u on u.id=m.user_id where m.workspace_id=${wid} order by m.created_at`;
+        const invites=await t`select id,email,role,expires_at as "expiresAt" from one_time_links where workspace_id=${wid} and kind='team_invite' and used_at is null and expires_at>now() order by created_at desc`;
+        return {members,invites};});
+      return json(req,out);
+    }
+    if (path === "/api/team/invites" && method === "POST") { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      const mail=emailOf(body.email),role=["admin","agent","viewer"].includes(body.role)?body.role:"agent";
+      const token=b64(crypto.getRandomValues(new Uint8Array(32))),hash=await sha256hex(token);
+      await tx(wsScope(),async t=>{
+        const v=await workspaceView(t,wid);const [n]=await t`select (select count(*) from team_members where workspace_id=${wid})+(select count(*) from one_time_links where workspace_id=${wid} and kind='team_invite' and used_at is null and expires_at>now()) as n`;
+        if(Number(n.n)>=v.plan.teamSeats)err(409,"no_seats","All team seats of this plan are in use.");
+        await t`insert into one_time_links(token_hash,kind,workspace_id,email,role,created_by,expires_at) values (decode(${hash},'hex'),'team_invite',${wid},${mail},${role},${ctx.user.id},now()+interval '7 days')`;
+        await audit(t,ctx,"team_invited",wid,{email:mail,role});});
+      return json(req,{link:"https://climeamai.meatnco.com/#link="+token},201);
+    }
+    const teamMember=path.match(/^\/api\/team\/members\/([0-9a-f-]{36})$/i);
+    if (teamMember && (method === "PATCH" || method === "DELETE")) { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      await tx(wsScope(),async t=>{
+        const [m]=await t`select * from team_members where id=${teamMember[1]} and workspace_id=${wid}`;if(!m)err(404,"not_found","Person not found.");
+        if(m.role==="owner"){const [n]=await t`select count(*)::int as n from team_members where workspace_id=${wid} and role='owner'`;if(n.n<=1)err(409,"last_owner","A workspace needs at least one owner.");}
+        if(method==="PATCH"){const role=["owner","admin","agent","viewer"].includes(body.role)?body.role:m.role;await t`update team_members set role=${role} where id=${m.id}`;await audit(t,ctx,"team_role_changed",wid,{memberId:m.id,role});}
+        else{await t`delete from team_members where id=${m.id}`;await audit(t,ctx,"team_member_removed",wid,{memberId:m.id});}});
+      return json(req,{ok:true});
+    }
+    const teamInvite=path.match(/^\/api\/team\/invites\/([0-9a-f-]{36})$/i);
+    if (teamInvite && method === "DELETE") { const wid=needWs(true);
+      await tx(wsScope(),t=>t`update one_time_links set used_at=now() where id=${teamInvite[1]} and workspace_id=${wid} and kind='team_invite'`);
+      return json(req,{ok:true});
+    }
+    const exportRoute=path.match(/^\/api\/export\/(contacts|bookings|orders|invoices)$/);
+    if (exportRoute && method === "GET") { const wid=needWs(); const kind=exportRoute[1];
+      const cols={contacts:["name","phone","email","address","channel","stage","createdAt"],bookings:["reference","name","phone","service","startsAt","status"],orders:["reference","name","phone","total","currency","status","createdAt"],invoices:["number","customerName","phone","total","paidAmount","currency","status","dueDate"]}[kind];
+      const rows=await tx(wsScope(),async t=>{
+        let data=[];
+        if(kind==="contacts")data=await t`select name,phone,email,address,channel,stage,created_at as "createdAt" from contacts where workspace_id=${wid} order by created_at desc limit 1000`;
+        if(kind==="bookings")data=await t`select b.reference,c.name,c.phone,b.service_name as service,b.starts_at as "startsAt",b.status from bookings b left join contacts c on c.id=b.contact_id where b.workspace_id=${wid} order by b.starts_at desc limit 1000`;
+        if(kind==="orders")data=await t`select o.reference,c.name,c.phone,o.total::float8 as total,o.currency,o.status,o.created_at as "createdAt" from orders o left join contacts c on c.id=o.contact_id where o.workspace_id=${wid} order by o.created_at desc limit 1000`;
+        if(kind==="invoices")data=await t`select number,customer_name as "customerName",phone,total::float8 as total,paid_amount::float8 as "paidAmount",currency,status,due_date as "dueDate" from customer_invoices where workspace_id=${wid} order by created_at desc limit 1000`;
+        await audit(t,ctx,"data_downloaded",wid,{kind});
+        return data.map(x=>cols.map(c=>x[c]??null));});
+      return json(req,{columns:cols,rows});
+    }
+    if (path === "/api/audit" && method === "GET") { const wid=needWs();
+      const entries=await tx(wsScope(),t=>t`select a.id,a.action,a.detail,a.created_at as at,coalesce(u.full_name,u.email,'System') as actor from audit_logs a left join users u on u.id=a.actor_user_id where a.workspace_id=${wid} order by a.created_at desc limit 200`);
+      return json(req,{entries});
+    }
     if (path.startsWith("/api/")) return json(req, { error: "not_connected", message: "This route is not connected in the pilot API yet.", route: `${method} ${path}` }, 501);
     return json(req, { error: "not_found", message: "Route not found." }, 404);
   } catch (e) {

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.3
+- Connected all remaining client API routes: inbox, CRM detail/tasks/import/notes, bookings slots/actions, orders actions/check, customer invoices actions/settings, AI setup writes, channels, quick replies, templates, flows, campaigns, automations, reports, ERP, team, export, audit, support, contact, languages, MFA.
+
 ## v0.6.2 - 2026-12-30
 - Fix Client Billing and credits: GET /api/billing credits/plan/invoices/profile connected
 - Plan order, credit pack order, cancel/resume, billing profile save, Payoneer report, invoice download
