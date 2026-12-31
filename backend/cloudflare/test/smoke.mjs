@@ -75,6 +75,8 @@ check("meta webhook signed post", hook.status === 200 && hookData.received === 1
 // isolation: client cannot read admin
 const denied = await call("GET", "/api/admin/dashboard", null, client);
 check("client blocked from admin", denied.status === 403, String(denied.status));
+const home = await call("GET", "/api/client/home", null, client);
+check("home bundle one request", Boolean(home.data.me && home.data.dashboard && home.data.pending && home.data.setup && home.data.inbox), JSON.stringify(Object.keys(home.data)));
 // timing
 const t0 = Date.now(); await call("GET", "/api/health"); const t1 = Date.now();
 console.log(`health warm ms: ${t1 - t0}`);

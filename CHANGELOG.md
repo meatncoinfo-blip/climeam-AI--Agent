@@ -1,3 +1,10 @@
+## 0.7.1 - Fast client dashboard
+- One-request home bundle GET /api/client/home (me+dashboard+pending+setup+inbox), prefetched in parallel on first load.
+- Dashboard light view: counts in one SQL aggregate, payload smaller, auth context one JOIN query.
+- Frontend GET cache 20s + in-flight dedupe for dashboard screens, cleared on any write.
+- JS/CSS bundled: 23 files to theme.js + bundle.css + bundle.js (gzip about 112KB + 17KB), immutable cache headers already set.
+- Local D1 proof: dashboard 51ms to 15-22ms, home bundle 29-63ms in 1 request vs 94-145ms sequential rounds before.
+
 ## 0.7.0 - Cloudflare Workers + D1 (Supabase removed)
 - Backend moved to Cloudflare Pages Functions (Workers runtime) + D1, same origin climeamai.meatnco.com. No Supabase, no DNS change.
 - All routes rebuilt: auth/admin/client, billing/credits, CRM, bookings, orders, customer invoices, channels, Meta OAuth/webhook, Gemini website chat + widget /api/chat, reports, ERP settings, team, export, audit, MFA.

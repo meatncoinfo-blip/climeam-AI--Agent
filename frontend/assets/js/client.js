@@ -46,7 +46,7 @@
     if (!A.me.workspaceId && A.me.user && A.me.user.isCompanyAdmin && !A.me.visit) { win.location.href = '/admin#/company/overview'; return; }
     if (!A.me.workspaceId && name !== 'settings') return A.go('#/app/settings');
     if (!SCREENS[name]) return A.notFound();
-    var need = A.me.workspaceId ? get('/api/client/workspaces/' + A.me.workspaceId + '/dashboard') : Promise.resolve(null), hash = win.location.hash;
+    var need = A.__home && A.__home.dashboard && name === 'home' ? Promise.resolve(A.__home.dashboard) : (A.me.workspaceId ? get('/api/client/workspaces/' + A.me.workspaceId + '/dashboard') : Promise.resolve(null)), hash = win.location.hash;
     need.then(function (d) { if (win.location.hash !== hash) return; view = d; A.me.workspaceZone = d && d.workspace.timezone; var out = SCREENS[name](sub, d); shell(name, title(name), out); }).catch(function (e) { e = A.explain(e); if (e.status === 401) return A.refresh().then(function () { A.go('#/signin'); }); shell(name, title(name), [note('bad', e.message)]); });
   });
   function title(n) { var t = 'Settings'; NAV.forEach(function (g) { g[1].forEach(function (x) { if (x[0] === n) t = x[1]; }); }); return t; }
@@ -80,17 +80,17 @@
     var look = A.clientNow(d), blocks = C.shown(C.HOME, look.home).map(function (x) { return x[0]; }), pick = function (all) { return blocks.filter(function (k) { return all[k]; }).map(function (k) { return all[k](); }); };
     return [A.notice(look.notice), h('div', { class: 'screen-head' }, h('div', {}, h('h1', {}, greeting()), h('p', { class: 'screen-sub' }, I.date(new Date(), { weekday: 'long', day: 'numeric', month: 'long', timeZone: d.workspace.timezone }))), h('div', { class: 'row wide-only' }, btn('Open inbox', '#/app/inbox', 'small', 'inbox'))),
       trial && note('info', I.t('Free trial. Days left: {0}. Nothing is charged automatically.', Math.max(0, d.subscription.trialDaysLeft || 0)), ' ', h('a', { href: '#/app/billing' }, 'Choose a plan')),
-      A.later(get('/api/pending'), function (p) { var side = pick({
+      A.later(A.__home && A.__home.pending ? Promise.resolve(A.__home.pending) : get('/api/pending'), function (p) { var side = pick({
         today: function () { return card('Today', null, h('div', { class: 'pair' }, h('p', {}, h('b', {}, I.number(p.today.aiReplies)), h('span', {}, 'replies by the AI')), h('p', {}, h('b', {}, I.number(p.today.teamReplies)), h('span', {}, 'replies by the team'))),
           has('booking') && h('h3', {}, 'Next bookings'), has('booking') && (p.today.bookings.length ? h('ul', { class: 'agenda' }, p.today.bookings.slice(0, 3).map(function (b) { return h('li', {}, h('time', {}, A.when(b.startsAt)), h('span', {}, h('b', {}, own(b.name)), h('small', {}, own(b.service)))); })) : h('p', { class: 'hint' }, 'No bookings are planned.')), has('booking') && h('a', { class: 'more', href: '#/app/bookings' }, 'All bookings')); },
         credits: function () { return card('Credits', null, h('p', { class: 'credit-line' }, h('b', {}, I.number(c.remaining)), ' ', I.t('of {0} conversations left', I.number(c.limit))), A.meter(c.percentUsed, 'Conversations used'), h('p', { class: 'hint' }, I.t('{0} plan. Credits end on {1}.', d.plan.name, A.day(c.creditEndDate))), h('a', { class: 'more', href: '#/app/billing' }, 'Billing and credits')); } });
         return h('div', { class: 'home-grid' + (side.length ? '' : ' one') }, waiting(d, p), side.length ? h('div', { class: 'home-side' }, side) : null); }),
       pick({ stats: function () { return A.stats([['Open orders', I.number(d.counts.openOrders), '#/app/orders'], ['Bookings, next 7 days', I.number(d.counts.bookingsWeek), '#/app/bookings'], ['Unpaid invoices', I.number(d.counts.unpaidInvoices), '#/app/invoices'], ['Contacts', I.number(d.counts.contacts), '#/app/contacts']]); },
-      started: function () { return A.later(get('/api/setup'), function (s) {
+      started: function () { return A.later(A.__home && A.__home.setup ? Promise.resolve(A.__home.setup) : get('/api/setup'), function (s) {
         var done = s.onboarding.filter(function (x) { return x.done; }).length, all = s.onboarding.length; if (done === all) return null;
         return h('details', { class: 'card setup', open: done < 3 }, h('summary', {}, h('h2', { class: 'card-title' }, 'Getting started'), h('span', { class: 'hint' }, I.t('{0} of {1} done', done, all)), icon('down')), A.meter(done / all * 100, 'Getting started'), h('ul', { class: 'checks' }, s.onboarding.map(function (x) { var o = ONBOARD[x.item]; return h('li', { class: x.done ? 'done' : '' }, h('label', {}, h('input', { type: 'checkbox', checked: x.done, disabled: x.auto || !boss(), onchange: function (e) { api('PUT', '/api/setup/onboarding', { item: x.item, done: e.target.checked }).then(again, function (er) { A.toast(er.message); again(); }); } }), h('span', {}, o[0])), o[1] && !x.done && h('a', { href: '#/app/' + o[1] }, 'Open')); })));
       }); },
-      chats: function () { return A.later(get('/api/inbox/conversations'), function (r) { var l = r.conversations.filter(function (x) { return x.status !== 'resolved'; }).slice(0, 5); return card('Latest chats', null, l.length ? h('div', { class: 'chat-list' }, l.map(chatRow)) : A.empty('chat', 'No chats yet', 'Turn on website chat, then send a first message from the test page.', btn('Open Channels', '#/app/channels', 'small'))); }); } })];
+      chats: function () { return A.later(A.__home && A.__home.inbox ? Promise.resolve(A.__home.inbox) : get('/api/inbox/conversations'), function (r) { var l = r.conversations.filter(function (x) { return x.status !== 'resolved'; }).slice(0, 5); return card('Latest chats', null, l.length ? h('div', { class: 'chat-list' }, l.map(chatRow)) : A.empty('chat', 'No chats yet', 'Turn on website chat, then send a first message from the test page.', btn('Open Channels', '#/app/channels', 'small'))); }); } })];
   };
 
   // ---------- Inbox ----------

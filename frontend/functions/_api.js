@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers / Pages Functions + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.7.0-cloudflare-d1";
+export const VERSION = "0.7.1-cloudflare-d1-fast";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -180,6 +180,17 @@ function workspaceView(w,memberCount=0,extra={}){
     nextNeed:(extra.overdueInvoices>0)?"Payment is late. Contact the owner":remaining===0?"Credits are finished. Add a pack":w.status==="trial"?"Finish setup and test agent":"Monitor replies and credits",
   };
 }
+async function lightView(db,w){
+  const [mc,agg]=await Promise.all([memberCount(db,w.id),
+    one(db,`SELECT
+      SUM(CASE WHEN collection='billing_invoices' AND json_extract(data,'$.status')='open' THEN 1 ELSE 0 END) AS open_inv,
+      SUM(CASE WHEN collection='billing_invoices' AND json_extract(data,'$.status')='open' THEN COALESCE(json_extract(data,'$.total'),0) ELSE 0 END) AS open_amt,
+      SUM(CASE WHEN collection='billing_invoices' AND json_extract(data,'$.status')='open' AND json_extract(data,'$.dueDate')<? THEN 1 ELSE 0 END) AS overdue_inv,
+      SUM(CASE WHEN collection='customer_invoices' THEN 1 ELSE 0 END) AS own_inv,
+      SUM(CASE WHEN collection='support' AND json_extract(data,'$.status')='open' THEN 1 ELSE 0 END) AS tickets
+      FROM docs WHERE workspace_id=?`,nowIso(),w.id)]);
+  return workspaceView(w,mc,{openInvoices:agg?.open_inv||0,openAmount:agg?.open_amt||0,overdueInvoices:agg?.overdue_inv||0,ownInvoices:agg?.own_inv||0,tickets:agg?.tickets||0});
+}
 async function memberCount(db,wid){ const r=await one(db,"SELECT COUNT(*) AS n FROM members WHERE workspace_id=?",wid); return r?.n||0; }
 async function fullView(db,w){
   const [mc,binv,cinv,erp,support,emails,people]=await Promise.all([
@@ -220,20 +231,23 @@ async function startSession(db,req,userId,workspaceId){
 async function loadCtx(db,req){
   const token=sessionToken(req); if(!token||token.length>100) return {};
   const hash=await sha256hex(token);
-  const s=await one(db,"SELECT * FROM sessions WHERE token_hash=? AND expires_at>? AND mfa_pending=0",hash,nowIso());
-  if(!s) return {};
-  const u=await one(db,"SELECT * FROM users WHERE id=? AND disabled_at IS NULL",s.user_id);
-  if(!u) return {};
-  const memberships=await all(db,`SELECT m.workspace_id AS id,m.role,w.business_name AS name,w.plan_key AS plan,w.status,w.subdomain
-    FROM members m JOIN workspaces w ON w.id=m.workspace_id WHERE m.user_id=? ORDER BY w.business_name`,u.id);
-  const visit=s.visit_workspace_id&&s.visit_until&&new Date(s.visit_until)>new Date()?{workspaceId:s.visit_workspace_id,until:s.visit_until}:null;
-  const active=memberships.find(m=>m.id===s.workspace_id)||(visit?{id:visit.workspaceId,role:"admin"}:memberships[0]);
+  const rows=await all(db,`SELECT s.id AS session_id,s.workspace_id,s.visit_workspace_id,s.visit_until,s.mfa_verified_at,
+      u.id AS user_id,u.email,u.full_name,u.is_company_admin,u.mfa_enabled_at,u.temporary_password_until,u.preferences,
+      m.workspace_id AS m_id,m.role,w.business_name AS m_name,w.plan_key AS m_plan,w.status AS m_status,w.subdomain AS m_subdomain
+    FROM sessions s JOIN users u ON u.id=s.user_id AND u.disabled_at IS NULL
+    LEFT JOIN members m ON m.user_id=u.id LEFT JOIN workspaces w ON w.id=m.workspace_id
+    WHERE s.token_hash=? AND s.expires_at>? AND s.mfa_pending=0 ORDER BY w.business_name`,hash,nowIso());
+  if(!rows.length) return {};
+  const r=rows[0];
+  const memberships=rows.filter(x=>x.m_id).map(x=>({id:x.m_id,role:x.role,name:x.m_name,plan:x.m_plan,status:x.m_status,subdomain:x.m_subdomain}));
+  const visit=r.visit_workspace_id&&r.visit_until&&new Date(r.visit_until)>new Date()?{workspaceId:r.visit_workspace_id,until:r.visit_until}:null;
+  const active=memberships.find(m=>m.id===r.workspace_id)||(visit?{id:visit.workspaceId,role:"admin"}:memberships[0]);
   return {
-    sessionId:s.id,
-    user:{id:u.id,email:u.email,name:u.full_name,isCompanyAdmin:Boolean(u.is_company_admin),mfaEnabled:Boolean(u.mfa_enabled_at),mfaVerified:Boolean(s.mfa_verified_at)},
+    sessionId:r.session_id,
+    user:{id:r.user_id,email:r.email,name:r.full_name,isCompanyAdmin:Boolean(r.is_company_admin),mfaEnabled:Boolean(r.mfa_enabled_at),mfaVerified:Boolean(r.mfa_verified_at)},
     memberships,visit,workspaceId:active?.id||null,role:active?.role||null,
-    preferences:J(u.preferences,null),
-    firstPassword:u.temporary_password_until&&new Date(u.temporary_password_until)>new Date()?{email:u.email}:null,
+    preferences:J(r.preferences,null),
+    firstPassword:r.temporary_password_until&&new Date(r.temporary_password_until)>new Date()?{email:r.email}:null,
   };
 }
 function requireUser(ctx){ if(!ctx.user) err(401,"sign_in_required","Please sign in."); }
@@ -594,7 +608,7 @@ export async function handle(req,env){
     if(path==="/api/workspace"&&method==="GET"){
       const wid=requireWorkspace(ctx); const w=await getWorkspace(db,wid);
       if(!w) err(404,"not_found","Workspace not found.");
-      return json(await fullView(db,w));
+      return json(await lightView(db,w));
     }
     if(path==="/api/workspace"&&method==="PATCH"){
       const wid=requireWorkspace(ctx,true); const name=text(body.businessName,1,100,"businessName");
@@ -994,29 +1008,41 @@ export async function handle(req,env){
       if(!ctx.memberships.some(m=>m.id===wid)&&!ctx.user.isCompanyAdmin&&ctx.visit?.workspaceId!==wid)
         err(403,"workspace_access_denied","You are not a member of this workspace.");
       const w=await getWorkspace(db,wid); if(!w) err(404,"not_found","Workspace not found.");
-      const view=await fullView(db,w);
-      const [convs,bookings,orders,cinv,contacts]=await Promise.all([
-        docList(db,"conversations",wid,500),docList(db,"bookings",wid,500),docList(db,"orders",wid,500),
-        docList(db,"customer_invoices",wid,500),docList(db,"contacts",wid,1000)]);
-      const weekAgo=Date.now()-7*86400000;
-      view.counts={
-        inboxWaiting:convs.filter(c=>c.status==="open").length,
-        needsHuman:convs.filter(c=>c.status==="needs_human").length,
-        bookingsWeek:bookings.filter(b=>new Date(b.startsAt||b.createdAt)>weekAgo).length,
-        openOrders:orders.filter(o=>["pending","confirmed"].includes(o.status)).length,
-        unpaidInvoices:cinv.filter(i=>["sent","partially_paid","draft"].includes(i.status)).length,
-        contacts:contacts.length};
-      const custom=await settingGet(db,"customize_client_"+wid,null);
+      const weekAgo=new Date(Date.now()-7*86400000).toISOString();
+      const [view,agg,custom]=await Promise.all([lightView(db,w),
+        one(db,`SELECT
+          SUM(CASE WHEN collection='conversations' AND json_extract(data,'$.status')='open' THEN 1 ELSE 0 END) AS inbox_waiting,
+          SUM(CASE WHEN collection='conversations' AND json_extract(data,'$.status')='needs_human' THEN 1 ELSE 0 END) AS needs_human,
+          SUM(CASE WHEN collection='bookings' AND COALESCE(json_extract(data,'$.startsAt'),created_at)>? THEN 1 ELSE 0 END) AS bookings_week,
+          SUM(CASE WHEN collection='orders' AND json_extract(data,'$.status') IN ('pending','confirmed') THEN 1 ELSE 0 END) AS open_orders,
+          SUM(CASE WHEN collection='customer_invoices' AND json_extract(data,'$.status') IN ('sent','partially_paid','draft') THEN 1 ELSE 0 END) AS unpaid_inv,
+          SUM(CASE WHEN collection='contacts' THEN 1 ELSE 0 END) AS contacts
+          FROM docs WHERE workspace_id=?`,weekAgo,wid),
+        settingGet(db,"customize_client_"+wid,null)]);
+      view.counts={inboxWaiting:agg?.inbox_waiting||0,needsHuman:agg?.needs_human||0,bookingsWeek:agg?.bookings_week||0,
+        openOrders:agg?.open_orders||0,unpaidInvoices:agg?.unpaid_inv||0,contacts:agg?.contacts||0};
       if(custom?.value) view.custom=custom.value;
       return json(view);
+    }
+    // One-request home bundle: me + dashboard + pending + setup + inbox, server-parallel.
+    if(path==="/api/client/home"&&method==="GET"){
+      requireUser(ctx);
+      const wid=requireWorkspace(ctx);
+      const sub=(p)=>handle(new Request(new URL(p,req.url),{method:"GET",headers:req.headers}),env)
+        .then(async r=>{ const d=await r.json().catch(()=>null); return r.ok?d:null; }).catch(()=>null);
+      const [dashboard,pending,setup,inbox]=await Promise.all([
+        sub("/api/client/workspaces/"+wid+"/dashboard"),sub("/api/pending"),sub("/api/setup"),sub("/api/inbox/conversations")]);
+      return json({me:{signedIn:true,firstPassword:ctx.firstPassword||null,user:ctx.user,workspaces:ctx.memberships,
+        workspaceId:ctx.workspaceId,role:ctx.role,visit:ctx.visit||null,adminNeedsMfa:false,preferences:ctx.preferences||null},
+        dashboard,pending,setup,inbox});
     }
     if(path==="/api/pending"&&method==="GET"){
       const wid=requireWorkspace(ctx);
       const [convs,orders,cinv,tasks,channels,erp,msgs,bookings]=await Promise.all([
-        docList(db,"conversations",wid,500),docList(db,"orders",wid,500),docList(db,"customer_invoices",wid,500),
-        docList(db,"tasks",wid,500),docList(db,"channels",wid,20),docList(db,"erp_connections",wid,20),
-        docList(db,"messages",wid,1000),docList(db,"bookings",wid,500)]);
-      const contacts=await docList(db,"contacts",wid,1000);
+        docList(db,"conversations",wid,200),docList(db,"orders",wid,200),docList(db,"customer_invoices",wid,200),
+        docList(db,"tasks",wid,200),docList(db,"channels",wid,20),docList(db,"erp_connections",wid,20),
+        docList(db,"messages",wid,300),docList(db,"bookings",wid,200)]);
+      const contacts=await docList(db,"contacts",wid,500);
       const nameOf=(id)=>contacts.find(c=>c.id===id)?.name||"Customer";
       const today=new Date().toISOString().slice(0,10);
       const pack=(items)=>({total:items.length,items:items.slice(0,20)});
@@ -1035,8 +1061,8 @@ export async function handle(req,env){
     }
     if(path==="/api/setup"&&method==="GET"){
       const wid=requireWorkspace(ctx); const w=await getWorkspace(db,wid);
-      const view=await fullView(db,w);
-      const [products,faqs]=await Promise.all([docList(db,"products",wid,500),docList(db,"faqs",wid,500)]);
+      const view=await lightView(db,w);
+      const [products,faqs]=await Promise.all([docList(db,"products",wid,200),docList(db,"faqs",wid,200)]);
       const agent={...w.data.agent,products:products.map(p=>({id:p.id,name:p.name,kind:p.kind||"product",price:p.price??null,unit:p.unit||"",durationMinutes:p.durationMinutes||null,description:p.description||"",active:p.active!==false})),
         faqs:faqs.map(f=>({id:f.id,q:f.q,a:f.a}))};
       const marks=w.data.onboarding||{};
@@ -1130,7 +1156,7 @@ export async function handle(req,env){
 
     // ---- billing ----
     async function billingData(wid){
-      const w=await getWorkspace(db,wid); const view=await fullView(db,w);
+      const w=await getWorkspace(db,wid); const view=await lightView(db,w);
       const [invoices,wallet,emails,attempts,payoneer,billingCfg,coupons]=await Promise.all([
         docList(db,"billing_invoices",wid,100),docList(db,"wallet",wid,50),docList(db,"emails",wid,50),
         docList(db,"payment_attempts",wid,100),settingGet(db,"payoneer",{on:false,link:""}),
@@ -1635,7 +1661,7 @@ export async function handle(req,env){
     }
     if(path==="/api/inbox/conversations"&&method==="GET"){
       const wid=requireWorkspace(ctx);
-      const [convs,contacts,msgs]=await Promise.all([docList(db,"conversations",wid,500),docList(db,"contacts",wid,1000),docList(db,"messages",wid,2000)]);
+      const [convs,contacts,msgs]=await Promise.all([docList(db,"conversations",wid,200),docList(db,"contacts",wid,500),docList(db,"messages",wid,800)]);
       const out=[];
       for(const c of convs) out.push(await convShape(wid,c,contacts,msgs));
       out.sort((a,b)=>String(b.lastMessageAt).localeCompare(String(a.lastMessageAt)));

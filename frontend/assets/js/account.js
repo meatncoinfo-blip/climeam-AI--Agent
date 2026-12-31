@@ -7,7 +7,8 @@
 
   // ---------- Who is signed in ----------
   A.refresh = function () {
-    return A.raw('GET', '/api/auth/me').then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; }).catch(function () { A.me = { signedIn: false }; A.online = false; }).then(function () {
+    var first = win.__homePromise ? win.__homePromise.then(function (h) { if (h && h.me) { A.__home = h; return h.me; } return A.raw('GET', '/api/auth/me'); }).catch(function () { return A.raw('GET', '/api/auth/me'); }) : A.raw('GET', '/api/auth/me');
+    return first.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; }).catch(function () { A.me = { signedIn: false }; A.online = false; }).then(function () {
       if (A.me.signedIn && A.me.preferences) { var p = A.me.preferences; win.ClimeamTheme.set({ palette: p.palette, mode: p.colorMode }); if (I.get() !== p.language) return I.set(p.language); }
     });
   };
