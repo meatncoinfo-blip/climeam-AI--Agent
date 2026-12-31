@@ -1,3 +1,8 @@
+## 0.7.9 - Premier Pro all-access test client
+
+- Seed creates/checks Premier Pro Demo: Pro plan, active, 2,000 credits, every service override enabled, website chat on. Admin can open it with staff visit. No known-password login is created.
+- Includes v0.7.8 trendy dashboards, Meat & Co. sample and easy Meta connect flow.
+
 ## 0.7.8 - Trendy clear client and admin dashboards
 - Client home first screen: live/action status hero, plan and credits tags, big KPI cards for inbox, credits, orders and bookings, quick action tiles, guided setup with next step highlighted.
 - Admin overview first screen: business health hero, AI/Meta/email/payment/worker health chips, big KPI cards for customers, revenue, profit and alerts, quick action tiles.

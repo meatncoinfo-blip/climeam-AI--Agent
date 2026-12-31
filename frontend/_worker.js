@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.7.8-cloudflare-trendy-dashboards";
+const VERSION = "0.7.9-cloudflare-pro-all-access";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -593,6 +593,21 @@ async function handle(req,env){
         await docPut(db,"messages",wid,{conversationId:conv.id,from:"ai",by:"cloudflare",text:"Yes, we deliver in Uttara, Dhaka. Regular delivery is 1 day. What would you like to order?",delivery:"sent",sample:true});
         await docPut(db,"orders",wid,{reference:"SAMPLE-1001",contactId:contact.id,name:"Sample customer",phone:"",items:[{name:"Shonali Chicken",quantity:1,unitPrice:680}],summary:"1 x Shonali Chicken",total:680,currency:"BDT",paymentMethod:"Cash on delivery",paymentStatus:"unpaid",status:"pending",sample:true});
         made.push("Meat & Co. sample data");
+      }
+      let proRow=existing.find(w=>w.business_name==="Premier Pro Demo");
+      if(!proRow){
+        const w=await createWorkspace(db,{business:"Premier Pro Demo",mail:"pro-demo@climeam.com",industry:"ecommerce",zone:"Asia/Dhaka",planKey:"pro",status:"active",creditsLimit:2000,creditDays:30,trialDays:30});
+        proRow={id:w.id,business_name:w.business_name}; made.push("Premier Pro Demo");
+      }
+      const pro=await getWorkspace(db,proRow.id);
+      if(pro){
+        pro.plan_key="pro"; pro.status="active";
+        pro.data.sample=true; pro.data.currency="USD";
+        pro.data.serviceOverrides=Object.fromEntries(SERVICE_KEYS.map(k=>[k,true]));
+        pro.data.credits={...pro.data.credits,limit:2000};
+        pro.data.agent={...pro.data.agent,name:"Premier Pro Demo",greeting:"Hello, welcome to Premier Pro Demo. How can we help?",about:"Sample Pro workspace with every Climeam access enabled for testing."};
+        pro.data.widget={...pro.data.widget,enabled:true,title:"Premier Pro Demo"};
+        await saveWorkspace(db,pro);
       }
       if(!existing.some(w=>w.business_name==="Pilot Test Clinic")){
         await createWorkspace(db,{business:"Pilot Test Clinic",mail:"clinic@example.com",industry:"clinic",zone:"Australia/Sydney"});
