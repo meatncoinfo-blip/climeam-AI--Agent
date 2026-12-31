@@ -1,4 +1,10 @@
-## 0.6.5
+## 0.6.6 - Meta instant connect foundation
+- Privacy and data deletion pages for Meta app review.
+- Meta OAuth connect flow for WhatsApp, Facebook and Instagram per workspace.
+- Encrypted token storage, signed Meta webhook verify/receive, channel status.
+- Server secrets still required before live token saving: META_APP_SECRET, META_WEBHOOK_VERIFY_TOKEN, META_TOKEN_ENCRYPTION_KEY.
+
+## 0.6.6
 - Fix Reports Something went wrong: backend returns ISO day YYYY-MM-DD (was Thu Dec 17, invalid date in frontend formatter). Frontend day formatter guards invalid dates.
 
 ## 0.6.4

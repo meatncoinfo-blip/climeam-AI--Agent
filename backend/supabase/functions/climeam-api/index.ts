@@ -24,6 +24,46 @@ const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") || "";
 const GEMINI_MODEL = (Deno.env.get("GEMINI_MODEL") || "gemini-3.1-flash-lite").replace(/[^a-zA-Z0-9._-]/g, "");
 let plansCache={at:0,data:null},healthCache={at:0,data:null}; const adminCache=new Map(); const ctxCache=new Map();
 const GEMINI_TIMEOUT_MS = Math.min(30000, Math.max(3000, Number(Deno.env.get("GEMINI_TIMEOUT_MS")) || 12000));
+const META_APP_ID = Deno.env.get("META_APP_ID") || "1541403741138669";
+const META_APP_SECRET = Deno.env.get("META_APP_SECRET") || "";
+const META_WEBHOOK_VERIFY_TOKEN = Deno.env.get("META_WEBHOOK_VERIFY_TOKEN") || "";
+const META_TOKEN_ENCRYPTION_KEY = Deno.env.get("META_TOKEN_ENCRYPTION_KEY") || "";
+const META_GRAPH_VERSION = (Deno.env.get("META_GRAPH_VERSION") || "v23.0").replace(/[^a-z0-9.]/gi, "");
+const META_API_BASE = "https://omfbfzliwmkguhdbuwtc.supabase.co/functions/v1/climeam-api";
+const META_REDIRECT_URI = META_API_BASE + "/api/channels/meta/callback";
+const META_WEBHOOK_URL = META_API_BASE + "/webhooks/meta";
+const META_SCOPES = {
+  whatsapp: "whatsapp_business_management,whatsapp_business_messaging,business_management",
+  facebook: "pages_show_list,pages_messaging,pages_manage_metadata,business_management",
+  instagram: "pages_show_list,instagram_basic,instagram_manage_messages,business_management",
+};
+const metaOauthReady = () => Boolean(META_APP_ID && META_APP_SECRET && META_TOKEN_ENCRYPTION_KEY);
+const metaWebhookReady = () => Boolean(META_APP_SECRET && META_WEBHOOK_VERIFY_TOKEN);
+async function metaEncryptionKey() {
+  if (!META_TOKEN_ENCRYPTION_KEY) err(503, "meta_setup_required", "Meta token encryption secret is not set on the server yet.");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(META_TOKEN_ENCRYPTION_KEY));
+  return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function encryptMetaToken(token) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await metaEncryptionKey(), new TextEncoder().encode(token));
+  return { alg: "AES-GCM", iv: b64(iv), data: b64(data) };
+}
+async function graph(path, token, options = {}) {
+  const sep = path.includes("?") ? "&" : "?";
+  const r = await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}${path}${sep}access_token=${encodeURIComponent(token)}`, options);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) err(502, "meta_api_error", data?.error?.message || "Meta API request failed.");
+  return data;
+}
+async function saveMetaChannel(t, workspaceId, type, externalId, displayName, token, extra = {}) {
+  const encryptedToken = await encryptMetaToken(token);
+  const config = { ...extra, encryptedToken, connectedAt: new Date().toISOString(), tokenHint: "encrypted server side" };
+  await t`insert into channels(workspace_id,type,external_id,display_name,status,config)
+    values (${workspaceId},${type},${externalId},${displayName || null},'connected',${JSON.stringify(config)}::jsonb)
+    on conflict(workspace_id,type) do update set external_id=excluded.external_id,display_name=excluded.display_name,status='connected',config=excluded.config,updated_at=now()`;
+}
+
 
 class HttpError extends Error { constructor(status, code, message, fields) { super(message); this.status = status; this.code = code; this.fields = fields; } }
 const err = (s, c, m, f) => { throw new HttpError(s, c, m, f); };
@@ -275,6 +315,55 @@ Deno.serve(async (req) => {
   const method = req.method;
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req) });
   try {
+    if (path === "/webhooks/meta" && method === "GET") {
+      const mode = url.searchParams.get("hub.mode"), token = url.searchParams.get("hub.verify_token"), challenge = url.searchParams.get("hub.challenge") || "";
+      if (!META_WEBHOOK_VERIFY_TOKEN) return json(req, { error: "meta_setup_required", message: "META_WEBHOOK_VERIFY_TOKEN is not set on the server yet." }, 503);
+      if (mode === "subscribe" && token === META_WEBHOOK_VERIFY_TOKEN) return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
+      return json(req, { error: "webhook_verify_failed", message: "Webhook verification failed." }, 403);
+    }
+    if (path === "/webhooks/meta" && method === "POST") {
+      if (!META_APP_SECRET) return json(req, { error: "meta_setup_required", message: "META_APP_SECRET is not set on the server yet." }, 503);
+      const raw = await req.text();
+      const sig = req.headers.get("x-hub-signature-256") || "";
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(META_APP_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw));
+      const expected = "sha256=" + [...new Uint8Array(mac)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      if (sig.length !== expected.length || ![...sig].every((c, i) => c === expected[i])) return json(req, { error: "webhook_signature_failed", message: "Webhook signature failed." }, 403);
+      let payload = {}; try { payload = JSON.parse(raw); } catch { return json(req, { error: "invalid_json", message: "Invalid webhook JSON." }, 400); }
+      const events = [];
+      for (const entry of payload.entry || []) {
+        for (const change of entry.changes || []) {
+          const v = change.value || {};
+          for (const m of v.messages || []) events.push({ type: "whatsapp", externalId: v.metadata?.phone_number_id, senderId: m.from, name: v.contacts?.[0]?.profile?.name, providerId: m.id, body: m.text?.body || m.caption || `[${m.type || "message"}]` });
+        }
+        for (const m of entry.messaging || []) {
+          if (!m.message || m.message.is_echo) continue;
+          events.push({ type: payload.object === "instagram" ? "instagram" : "facebook", externalId: entry.id, senderId: m.sender?.id, name: null, providerId: m.message.mid, body: m.message.text || "[attachment]" });
+        }
+      }
+      let saved = 0;
+      for (const e of events) {
+        if (!e.externalId || !e.senderId || !e.body) continue;
+        const done = await tx({ companyAdmin: true }, async (t) => {
+          const [ch] = await t`select id,workspace_id from channels where type=${e.type} and external_id=${String(e.externalId)} and status='connected' limit 1`;
+          if (!ch) return false;
+          if (e.providerId) {
+            const [seen] = await t`select id from messages where workspace_id=${ch.workspace_id} and provider_message_id=${e.providerId} limit 1`;
+            if (seen) return false;
+          }
+          let [contact] = await t`select id from contacts where workspace_id=${ch.workspace_id} and channel=${e.type} and (phone=${String(e.senderId)} or custom_fields->>'metaSenderId'=${String(e.senderId)}) limit 1`;
+          if (!contact) [contact] = await t`insert into contacts(workspace_id,name,phone,channel,stage,custom_fields,last_contact_at) values (${ch.workspace_id},${e.name || "Meta customer"},${e.type === "whatsapp" ? String(e.senderId) : null},${e.type},'new',${JSON.stringify({ metaSenderId: String(e.senderId) })}::jsonb,now()) returning id`;
+          let [conv] = await t`select id from conversations where workspace_id=${ch.workspace_id} and contact_id=${contact.id} and channel=${e.type} and status<>'resolved' order by last_message_at desc nulls last limit 1`;
+          if (!conv) [conv] = await t`insert into conversations(workspace_id,contact_id,channel_id,channel,status,last_message_at) values (${ch.workspace_id},${contact.id},${ch.id},${e.type},'open',now()) returning id`;
+          await t`insert into messages(workspace_id,conversation_id,sender_type,body,provider_message_id,delivery) values (${ch.workspace_id},${conv.id},'customer',${String(e.body).slice(0,4000)},${e.providerId || null},'sent')`;
+          await t`update conversations set status='open',last_message_at=now(),updated_at=now() where id=${conv.id}`;
+          await t`update contacts set last_contact_at=now(),updated_at=now() where id=${contact.id}`;
+          return true;
+        });
+        if (done) saved++;
+      }
+      return json(req, { ok: true, received: events.length, saved });
+    }
     const body = await bodyOf(req);
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
 
@@ -282,7 +371,7 @@ Deno.serve(async (req) => {
       if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
       let db = "not_connected", tables = null, dbError = null;
       if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
-      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.5-pilot-edge-reports-date-fix", aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.6-pilot-edge-meta-connect", metaAppId: META_APP_ID, metaOauthReady: metaOauthReady(), metaWebhookReady: metaWebhookReady(), aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
       if(db==="connected") healthCache={at:Date.now(),data:out};
       return json(req,out,db==="connected"?200:503);
     }
@@ -1093,14 +1182,75 @@ Deno.serve(async (req) => {
         const rows=await t`select type,external_id,display_name,status,config from channels where workspace_id=${wid}`;
         const [widget]=await t`select enabled from chat_widgets where workspace_id=${wid}`;
         const mk=(type,name,key)=>{const r=rows.find(x=>x.type===type);return{type,name,allowed:allowed(key),status:r?.status||"not_connected",externalId:r?.external_id||null,account:r?.display_name||null,error:r?.config?.error||null};};
-        return {server:{meta:Boolean(Deno.env.get("META_APP_ID")),webhookUrl:"https://omfbfzliwmkguhdbuwtc.supabase.co/functions/v1/climeam-api/webhooks/meta"},channels:[mk("whatsapp","WhatsApp","whatsapp"),mk("facebook","Facebook","facebook"),mk("instagram","Instagram","instagram"),{type:"website",name:"Website chat",allowed:allowed("website_chat"),status:widget?.enabled?"connected":"not_connected",externalId:null,account:null,error:null}]};});
+        return {server:{meta:true,appId:META_APP_ID,oauthReady:metaOauthReady(),webhookReady:metaWebhookReady(),webhookUrl:META_WEBHOOK_URL,redirectUri:META_REDIRECT_URI,privacyUrl:"https://climeamai.meatnco.com/privacy.html",dataDeletionUrl:"https://climeamai.meatnco.com/data-deletion.html"},channels:[mk("whatsapp","WhatsApp","whatsapp"),mk("facebook","Facebook","facebook"),mk("instagram","Instagram","instagram"),{type:"website",name:"Website chat",allowed:allowed("website_chat"),status:widget?.enabled?"connected":"not_connected",externalId:null,account:null,error:null}]};});
       return json(req,out);
+    }
+
+    if (path === "/api/channels/meta/start" && method === "POST") { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
+      const channel=["whatsapp","facebook","instagram"].includes(body.channel)?body.channel:null; if(!channel)err(400,"invalid_input","Choose WhatsApp, Facebook or Instagram.");
+      const v=await tx(wsScope(),t=>workspaceView(t,wid)); if(!v.services.some(x=>x.service===channel&&x.allowed))err(403,"not_in_plan","This channel is not included in the current plan.");
+      const state=b64(crypto.getRandomValues(new Uint8Array(32))), stateHash=await sha256hex(state);
+      await tx(wsScope(),async t=>{ await t`delete from meta_oauth_states where expires_at<now()`; await t`insert into meta_oauth_states(state_hash,workspace_id,user_id,channel,expires_at) values (decode(${stateHash},'hex'),${wid},${ctx.user.id},${channel},now()+interval '15 minutes')`; await audit(t,ctx,"meta_connect_started",wid,{channel}); });
+      const q=new URLSearchParams({client_id:META_APP_ID,redirect_uri:META_REDIRECT_URI,state,response_type:"code",scope:META_SCOPES[channel]});
+      return json(req,{ok:true,channel,appId:META_APP_ID,oauthReady:metaOauthReady(),authUrl:"https://www.facebook.com/"+META_GRAPH_VERSION+"/dialog/oauth?"+q.toString(),redirectUri:META_REDIRECT_URI,message:metaOauthReady()?"Open Meta login and allow access.":"Meta login can open, but server secrets must be set before token can be saved."});
+    }
+    if (path === "/api/channels/meta/callback" && method === "GET") {
+      const finish=(status,channel="")=>new Response(null,{status:302,headers:{Location:"https://climeamai.meatnco.com/#/app/channels?meta="+encodeURIComponent(status)+(channel?"&channel="+encodeURIComponent(channel):"")}});
+      const code=url.searchParams.get("code"), state=url.searchParams.get("state")||"";
+      if(url.searchParams.get("error")) return finish("cancelled");
+      if(!code||!state) return finish("failed");
+      const stateHash=await sha256hex(state);
+      const saved=await system(async t=>{ const [r]=await t`delete from meta_oauth_states where state_hash=decode(${stateHash},'hex') and expires_at>now() returning workspace_id,user_id,channel`; return r||null; });
+      if(!saved) return finish("expired");
+      if(!metaOauthReady()) return finish("setup_required",saved.channel);
+      try {
+        const tokenUrl="https://graph.facebook.com/"+META_GRAPH_VERSION+"/oauth/access_token?"+new URLSearchParams({client_id:META_APP_ID,redirect_uri:META_REDIRECT_URI,client_secret:META_APP_SECRET,code}).toString();
+        const tr=await fetch(tokenUrl); const td=await tr.json().catch(()=>({}));
+        if(!tr.ok||!td.access_token) return finish("failed",saved.channel);
+        const userToken=td.access_token;
+        await tx({workspaceId:saved.workspace_id,userId:saved.user_id},async t=>{
+          if(saved.channel==="whatsapp"){
+            let externalId=null, displayName="WhatsApp Business", wabaId=null;
+            try {
+              const businesses=await graph("/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}",userToken);
+              for(const b of businesses.data||[]) for(const w of b.owned_whatsapp_business_accounts?.data||[]) { wabaId=w.id; const phone=w.phone_numbers?.data?.[0]; if(phone){externalId=phone.id;displayName=phone.verified_name||phone.display_phone_number||w.name;break;} }
+            } catch {}
+            if(!externalId) err(409,"meta_asset_not_found","No WhatsApp phone number was found for this Meta account.");
+            await saveMetaChannel(t,saved.workspace_id,"whatsapp",externalId,displayName,userToken,{wabaId});
+          } else {
+            const pages=await graph("/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}",userToken);
+            if(saved.channel==="facebook"){
+              const page=(pages.data||[])[0]; if(!page)err(409,"meta_asset_not_found","No Facebook Page was found for this Meta account.");
+              await saveMetaChannel(t,saved.workspace_id,"facebook",page.id,page.name,page.access_token||userToken,{pageId:page.id});
+              try{await graph("/"+page.id+"/subscribed_apps?subscribed_fields=messages,messaging_postbacks,message_deliveries,message_reads",page.access_token||userToken,{method:"POST"});}catch{}
+            } else {
+              const page=(pages.data||[]).find(p=>p.instagram_business_account?.id); if(!page)err(409,"meta_asset_not_found","No Instagram professional account linked to a Facebook Page was found.");
+              const ig=page.instagram_business_account;
+              await saveMetaChannel(t,saved.workspace_id,"instagram",ig.id,ig.username?"@"+ig.username:"Instagram",page.access_token||userToken,{pageId:page.id,instagramId:ig.id});
+              try{await graph("/"+page.id+"/subscribed_apps?subscribed_fields=messages,messaging_postbacks",page.access_token||userToken,{method:"POST"});}catch{}
+            }
+          }
+          await audit(t,{user:{id:saved.user_id}},"meta_channel_connected",saved.workspace_id,{channel:saved.channel});
+        });
+        return finish("connected",saved.channel);
+      } catch(e) { console.error("Meta callback",String(e?.message||e).slice(0,160)); return finish("failed",saved.channel); }
+    }
+    if (path === "/api/channels/meta/data-deletion" && method === "POST") {
+      const signed=String(body.signed_request||""); if(!signed||!META_APP_SECRET) return json(req,{error:"meta_setup_required",message:"Data deletion callback needs META_APP_SECRET."},503);
+      const [sig,payloadPart]=signed.split("."); if(!sig||!payloadPart)err(400,"invalid_input","Invalid signed request.");
+      const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(META_APP_SECRET),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+      const mac=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(payloadPart));
+      if(b64(mac)!==sig)err(403,"signature_failed","Signature failed.");
+      const payload=JSON.parse(new TextDecoder().decode(unb64(payloadPart)));
+      const code="DEL-"+crypto.randomUUID().slice(0,8).toUpperCase();
+      await system(t=>t`insert into data_deletion_requests(code,meta_user_id,status) values (${code},${String(payload.user_id||"")},'received')`);
+      return json(req,{url:"https://climeamai.meatnco.com/data-deletion.html?code="+code,confirmation_code:code});
     }
     const chanRoute=path.match(/^\/api\/channels\/(whatsapp|facebook|instagram|website)$/);
     if (chanRoute && method === "PUT") { const wid=needWs(true); if(!boss())err(403,"not_allowed","Only owner or admin.");
       const externalId=text(body.externalId,1,120,"externalId"); const token=text(body.token,10,1000,"token");
       await tx(wsScope(),async t=>{
-        await t`insert into channels(workspace_id,type,external_id,display_name,status,config) values (${wid},${chanRoute[1]},${externalId},${optText(body.account,120)},'pending',${JSON.stringify({note:"Token saved request received. Meta verification pending.",tokenHint:"saved server side request"})}::jsonb) on conflict(workspace_id,type) do update set external_id=excluded.external_id,status='pending',config=excluded.config,updated_at=now()`;
+        const encryptedToken=await encryptMetaToken(token); await t`insert into channels(workspace_id,type,external_id,display_name,status,config) values (${wid},${chanRoute[1]},${externalId},${optText(body.account,120)},'pending',${JSON.stringify({note:'Manual token saved encrypted. Meta verification pending.',encryptedToken,tokenHint:'encrypted server side'})}::jsonb) on conflict(workspace_id,type) do update set external_id=excluded.external_id,display_name=excluded.display_name,status='pending',config=excluded.config,updated_at=now()`;
         await audit(t,ctx,"channel_connect_requested",wid,{type:chanRoute[1]});});
       return json(req,{ok:true,status:"pending",message:"Channel details saved. Meta verification is pending, so messages do not go live yet."});
     }
