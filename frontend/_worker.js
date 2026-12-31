@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.7.3-cloudflare-workers-ai";
+const VERSION = "0.7.4-cloudflare-register-fix";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -27,18 +27,26 @@ const b64=(buf)=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g
 const unb64=(s)=>Uint8Array.from(atob(String(s).replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
 async function sha256hex(text){ const d=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text)); return [...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,"0")).join(""); }
 const token32=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
+// Cloudflare Workers WebCrypto rejects PBKDF2 above 100,000 iterations
+// (NotSupportedError in production; local Node/workerd may not enforce it).
+// 210,000 here made live register/login/bootstrap return 500. Use the
+// platform maximum for every new hash.
+const PBKDF2_ITERATIONS=100000;
 async function hashPassword(pw){
   const salt=crypto.getRandomValues(new Uint8Array(16));
   const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw.normalize("NFKC")),"PBKDF2",false,["deriveBits"]);
-  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:210000},key,256);
-  return `pbkdf2-sha256$210000$${b64(salt)}$${b64(bits)}`;
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:PBKDF2_ITERATIONS},key,256);
+  return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${b64(salt)}$${b64(bits)}`;
 }
 async function verifyPassword(hash,pw){
   if(!hash){ await hashPassword("dummy-password-for-timing"); return false; }
   const [kind,iter,salt,want]=String(hash).split("$");
-  if(kind!=="pbkdf2-sha256"||!salt||!want) return false;
+  const iterations=Number(iter);
+  // Hashes written elsewhere above the Workers cap cannot be verified here;
+  // fail as a wrong password (reset required) instead of a 500.
+  if(kind!=="pbkdf2-sha256"||!salt||!want||!Number.isInteger(iterations)||iterations<1||iterations>PBKDF2_ITERATIONS) return false;
   const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw.normalize("NFKC")),"PBKDF2",false,["deriveBits"]);
-  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:unb64(salt),iterations:Number(iter)||210000},key,256);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:unb64(salt),iterations},key,256);
   const got=b64(bits); if(got.length!==want.length) return false;
   let diff=0; for(let i=0;i<got.length;i++) diff|=got.charCodeAt(i)^want.charCodeAt(i);
   return diff===0;
@@ -80,6 +88,31 @@ async function ensureSchema(db){
       `CREATE TABLE IF NOT EXISTS recovery_codes(id TEXT PRIMARY KEY,user_id TEXT,code_hash TEXT,used_at TEXT)`,
     ];
     await db.batch(stmts.map(s=>db.prepare(s)));
+    // Heal schema drift: if a table was created by an older build without a
+    // column this build writes, CREATE TABLE IF NOT EXISTS alone would leave
+    // register/login failing with "no such column". Add missing columns.
+    const columns={
+      users:{email:"TEXT",password_hash:"TEXT",full_name:"TEXT",is_company_admin:"INTEGER DEFAULT 0",password_changed_at:"TEXT",mfa_secret:"TEXT",mfa_enabled_at:"TEXT",temporary_password_until:"TEXT",disabled_at:"TEXT",last_login_at:"TEXT",preferences:"TEXT DEFAULT '{}'",created_at:"TEXT",updated_at:"TEXT"},
+      sessions:{token_hash:"TEXT",user_id:"TEXT",workspace_id:"TEXT",visit_workspace_id:"TEXT",visit_until:"TEXT",mfa_pending:"INTEGER DEFAULT 0",mfa_verified_at:"TEXT",ip_address:"TEXT",user_agent:"TEXT",expires_at:"TEXT",created_at:"TEXT"},
+      workspaces:{business_name:"TEXT",subdomain:"TEXT",plan_key:"TEXT",status:"TEXT",data:"TEXT DEFAULT '{}'",created_at:"TEXT",updated_at:"TEXT"},
+      members:{workspace_id:"TEXT",user_id:"TEXT",role:"TEXT",created_at:"TEXT"},
+      docs:{workspace_id:"TEXT",data:"TEXT",created_at:"TEXT",updated_at:"TEXT"},
+      settings:{data:"TEXT",updated_at:"TEXT"},
+      counters:{next_value:"INTEGER"},
+      audit:{workspace_id:"TEXT",actor_user_id:"TEXT",action:"TEXT",detail:"TEXT",created_at:"TEXT"},
+      attempts:{kind:"TEXT",email_key:"TEXT",ip_address:"TEXT",succeeded:"INTEGER DEFAULT 0",created_at:"TEXT"},
+      links:{kind:"TEXT",token_hash:"TEXT",user_id:"TEXT",workspace_id:"TEXT",email:"TEXT",role:"TEXT",expires_at:"TEXT",used_at:"TEXT",created_at:"TEXT"},
+      oauth_states:{token_hash:"TEXT",workspace_id:"TEXT",user_id:"TEXT",channel:"TEXT",expires_at:"TEXT",created_at:"TEXT"},
+      visitors:{token_hash:"TEXT",workspace_id:"TEXT",contact_id:"TEXT",conversation_id:"TEXT",expires_at:"TEXT",created_at:"TEXT"},
+      recovery_codes:{user_id:"TEXT",code_hash:"TEXT",used_at:"TEXT"},
+    };
+    const alters=[];
+    await Promise.all(Object.entries(columns).map(async([table,want])=>{
+      const r=await db.prepare(`PRAGMA table_info(${table})`).all();
+      const have=new Set((r.results||[]).map(c=>c.name));
+      for(const [col,def] of Object.entries(want)) if(!have.has(col)) alters.push(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+    }));
+    if(alters.length) await db.batch(alters.map(a=>db.prepare(a)));
   })();
   try{ await schemaReady; }catch(e){ schemaReady=null; throw e; }
 }
@@ -510,19 +543,33 @@ async function handle(req,env){
     async function makeAccount({mail,pw,name,business,industry,zone,temp=false}){
       const existing=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
       if(existing) err(409,"account_exists","An account with this email may already exist. Try to sign in.");
-      const hash=await hashPassword(pw), userId=uid();
-      await run(db,"INSERT INTO users(id,email,password_hash,full_name,password_changed_at,temporary_password_until,preferences,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        userId,mail,hash,name,nowIso(),temp?addDays(0,14):null,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:zone,notifications:{newLead:true,needsHuman:true,usageWarning:true,weeklySummary:false}}),nowIso(),nowIso());
-      const w=await createWorkspace(db,{business,mail,industry,zone});
-      await run(db,"INSERT INTO members(id,workspace_id,user_id,role,created_at) VALUES(?,?,?,?,?)",uid(),w.id,userId,"owner",nowIso());
-      await audit(db,{user:{id:userId}},temp?"trial_created":"account_created",w.id);
-      return {userId,workspaceId:w.id};
+      const hash=await hashPassword(pw), userId=uid(), workspaceId=uid();
+      const data=newWorkspaceData(business,mail,industry,zone);
+      const subdomain=`${slug(business)}-${workspaceId.slice(0,6)}`;
+      // One D1 batch = one transaction: never leave a user without a
+      // workspace (or a workspace without its owner) if a later insert fails.
+      try{
+        await db.batch([
+          db.prepare("INSERT INTO users(id,email,password_hash,full_name,password_changed_at,temporary_password_until,preferences,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
+            .bind(userId,mail,hash,name,nowIso(),temp?addDays(0,14):null,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:zone,notifications:{newLead:true,needsHuman:true,usageWarning:true,weeklySummary:false}}),nowIso(),nowIso()),
+          db.prepare("INSERT INTO workspaces(id,business_name,subdomain,plan_key,status,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
+            .bind(workspaceId,business,subdomain,"starter","trial",JSON.stringify(data),nowIso(),nowIso()),
+          db.prepare("INSERT INTO members(id,workspace_id,user_id,role,created_at) VALUES(?,?,?,?,?)")
+            .bind(uid(),workspaceId,userId,"owner",nowIso()),
+        ]);
+      }catch(e){
+        if(/unique|constraint/i.test(String(e?.message||e))) err(409,"account_exists","An account with this email may already exist. Try to sign in.");
+        throw e;
+      }
+      await audit(db,{user:{id:userId}},temp?"trial_created":"account_created",workspaceId);
+      return {userId,workspaceId};
     }
     const zoneOf=(z)=>{ try{ new Intl.DateTimeFormat("en",{timeZone:z||"UTC"}); return z||"UTC"; }catch{ return "UTC"; } };
     const industryOf=(i)=>["clinic","restaurant","salon","automobile","ecommerce","other"].includes(i)?i:"other";
     if(path==="/api/auth/register"&&method==="POST"){
       if(env.ALLOW_SIGNUP==="false") err(403,"signup_closed","New sign-ups are closed. Ask Climeam for an invite.");
       const mail=emailOf(body.email),pw=text(body.password,1,128,"password"),name=text(body.name,1,100,"name"),business=text(body.businessName,2,100,"businessName");
+      if(!body.acceptTerms) err(400,"terms_required","Please accept the terms and privacy policy.",{acceptTerms:"Please accept."});
       checkPassword(pw,mail);
       const attemptId=await attempt(db,"register",mail,ip);
       const {userId,workspaceId}=await makeAccount({mail,pw,name,business,industry:industryOf(body.industry),zone:zoneOf(body.timezone)});

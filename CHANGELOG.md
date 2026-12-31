@@ -1,3 +1,10 @@
+## 0.7.4 - Fix live create account server error
+- Root cause: password hashing used PBKDF2 210,000 iterations. Cloudflare Workers WebCrypto rejects PBKDF2 above 100,000 iterations in production, so live register (and login/bootstrap) returned 500 "Something went wrong on the server" while local tests passed.
+- Fix: PBKDF2 pinned to the Workers maximum 100,000 iterations for new hashes. Stored hashes above the cap now fail as wrong password (reset required) instead of 500. Note: a Supabase-copied admin hash at 210,000 cannot be verified on Workers; use bootstrap/reset for admin.
+- Account creation is now one atomic D1 batch (user + workspace + owner member), duplicate email returns 409, register checks terms server-side.
+- Schema guard adds any missing columns to tables created by older builds, so schema drift cannot break register/login.
+- Failed 0.7.3 attempts threw before the user row was inserted, so the same email can register again after deploy.
+
 ## 0.7.3 - Cloudflare Workers AI primary bot
 - Primary AI is Cloudflare Workers AI via env.AI binding, model @cf/meta/llama-3.1-8b-instruct-fp8-fast (cheap/fast, free 10,000 Neurons/day allocation). No AI API key or Gemini billing needed.
 - Fallback order: Cloudflare Workers AI, then Gemini only if GEMINI_API_KEY is set, then built-in rules/FAQ/product replies. Health reports aiProvider cloudflare when AI binding is present.

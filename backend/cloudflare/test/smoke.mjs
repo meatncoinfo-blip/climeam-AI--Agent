@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.3-cloudflare-workers-ai" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.4-cloudflare-register-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const boot = await call("POST", "/api/admin/bootstrap", { setupToken: "test-setup-token-local-only", email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
 check("admin bootstrap (or exists)", boot.status === 201 || boot.data.error === "admin_exists", JSON.stringify(boot.data));
 const adminLogin = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });
@@ -29,6 +29,10 @@ check("client register (or exists)", Boolean(reg.data.sessionToken) || reg.data.
 let client = reg.data.sessionToken;
 if (!client) { const l = await call("POST", "/api/auth/login", { email: "owner@test.example", password: "Test-Client-Pass-2026!" }); client = l.data.sessionToken; }
 check("client login", Boolean(client));
+const dup = await call("POST", "/api/auth/register", { name: "Test Owner", businessName: "Test Clinic", industry: "clinic", email: "owner@test.example", password: "Test-Client-Pass-2026!", acceptTerms: true, timezone: "Asia/Dhaka" });
+check("duplicate register is 409 not 500", dup.status === 409 && dup.data.error === "account_exists", dup.status + " " + JSON.stringify(dup.data));
+const wrong = await call("POST", "/api/auth/login", { email: "owner@test.example", password: "Wrong-Client-Pass-2026!" });
+check("wrong password is 401 not 500", wrong.status === 401, wrong.status + " " + JSON.stringify(wrong.data));
 const cme = await call("GET", "/api/auth/me", null, client);
 const wid = cme.data.workspaceId;
 check("client workspace", Boolean(wid), JSON.stringify(cme.data).slice(0, 200));
