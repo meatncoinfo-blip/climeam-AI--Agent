@@ -1,6 +1,6 @@
 # Climeam AI Agent API - standalone Cloudflare Worker option.
-# Production uses the same code as Pages Functions on climeamai.meatnco.com
-# (frontend/functions/), so no separate Worker domain is required.
+# Production uses the same code as Pages _worker.js (advanced mode) on
+# climeamai.meatnco.com, so no separate Worker domain is required.
 # Fill database_id after creating D1 database "climeam-ai-agent".
 # Secrets (wrangler secret put / dashboard, never in this file):
 #   ADMIN_SETUP_TOKEN, GEMINI_API_KEY, META_APP_SECRET,

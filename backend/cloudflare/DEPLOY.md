@@ -1,6 +1,9 @@
-# Climeam v0.7.1 Cloudflare deploy guide (parent browser steps)
+# Climeam v0.7.2 Cloudflare deploy guide (parent browser steps)
 
-Architecture: Cloudflare Pages frontend + Pages Functions API (Workers runtime)
+Architecture: Cloudflare Pages frontend + _worker.js advanced-mode API (Workers runtime).
+IMPORTANT: dashboard ZIP upload does NOT compile a functions/ directory (uploaded
+as static assets, /api/health returns SPA). The ZIP must contain root _worker.js
++ _routes.json and must NOT contain functions/.
 + D1 database, all same origin https://climeamai.meatnco.com
 API: /api/*  Webhook: /webhooks/meta  Meta callback: /api/channels/meta/callback
 No Supabase. No DNS change. Rollback: re-upload the 0.6.6 Pages ZIP.
@@ -34,9 +37,9 @@ Settings -> Variables and Secrets (Production):
 
 ## 3. Upload frontend ZIP
 Pages -> climeam-ai-agent -> Create deployment / Upload assets ->
-climeam-ai-agent-cloudflare-pages-0.7.1.zip (includes functions/ + _routes.json)
+climeam-ai-agent-cloudflare-pages-0.7.2.zip (root _worker.js + _routes.json, no functions/)
 Verify: https://climeamai.meatnco.com/api/health
-Expect: ok true, version 0.7.1-cloudflare-d1-fast, database connected,
+Expect: JSON (not HTML), ok true, version 0.7.2-cloudflare-d1-worker, database connected,
 metaOauthReady true, metaWebhookReady true, aiProvider gemini.
 
 ## 4. Admin saad@climeam.com (choose ONE)
@@ -75,4 +78,4 @@ Keep the old Supabase redirect/webhook entries until Meta test passes, then remo
 ## 7. After live test
 - Delete ADMIN_SETUP_TOKEN if still present.
 - Supabase project can stay paused/off later; do not delete without user approval.
-- GitHub release v0.7.1 must match the deployed ZIP.
+- GitHub release v0.7.2 must match the deployed ZIP.

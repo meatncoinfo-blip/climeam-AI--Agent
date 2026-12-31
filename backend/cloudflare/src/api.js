@@ -1,7 +1,7 @@
-// Climeam AI Agent API on Cloudflare Workers / Pages Functions + D1.
+// Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.7.1-cloudflare-d1-fast";
+export const VERSION = "0.7.2-cloudflare-d1-worker";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
