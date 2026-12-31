@@ -9,7 +9,7 @@
 import postgres from "npm:postgres@3.4.7";
 
 const DB_URL = Deno.env.get("SUPABASE_DB_URL") || "";
-const sql = DB_URL ? postgres(DB_URL, { max: 5, prepare: false, idle_timeout: 60, connect_timeout: 10 }) : null;
+const sql = DB_URL ? postgres(DB_URL, { max: 3, prepare: false, idle_timeout: 300, connect_timeout: 5 }) : null;
 const ORIGINS = (Deno.env.get("APP_ORIGINS") || "https://climeamai.meatnco.com,https://climeam-ai-agent.pages.dev").split(",").map((s) => s.trim()).filter(Boolean);
 const ALLOW_SIGNUP = (Deno.env.get("ALLOW_SIGNUP") || "true") !== "false";
 const COOKIE = "__Host-climeam_session";
@@ -114,13 +114,12 @@ async function tx(scope, fn) {
   for (let i = 0; i < 3; i++) {
     try {
       return await sql.begin(async (t) => {
-        await t`select set_config('app.workspace_id', ${scope.workspaceId || ""}, true), set_config('app.user_id', ${scope.userId || ""}, true), set_config('app.company_admin', ${scope.companyAdmin ? "on" : ""}, true)`;
-        await t`set local role climeam_app`;
+        await t`select set_config('app.workspace_id', ${scope.workspaceId || ""}, true), set_config('app.user_id', ${scope.userId || ""}, true), set_config('app.company_admin', ${scope.companyAdmin ? "on" : ""}, true), set_config('role','climeam_app',true)`;
         return await fn(t);
       });
     } catch (e) {
       last = e;
-      if (e instanceof HttpError || e.code?.startsWith?.("23") || e.code?.startsWith?.("42")) throw e;
+      if (e instanceof HttpError || !(e.code?.startsWith?.("08") || /connection|timeout|closed|reset/i.test(String(e.message||e)))) throw e;
       await new Promise((r) => setTimeout(r, 500 * (i + 1)));
     }
   }
@@ -368,10 +367,10 @@ Deno.serve(async (req) => {
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
 
     if (path === "/health" || path === "/api/health") {
-      if (healthCache.data && Date.now()-healthCache.at<60000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
+      if (healthCache.data && Date.now()-healthCache.at<300000) return json(req,{...healthCache.data,time:new Date().toISOString(),cached:true});
       let db = "not_connected", tables = null, dbError = null;
       if (sql) { try { const rows = await sql`select 66::int as n`; db = "connected"; tables = rows[0].n; } catch (e) { db = "error"; dbError = String(e.code || e.message || e).slice(0, 200); } }
-      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.6-pilot-edge-meta-connect", metaAppId: META_APP_ID, metaOauthReady: metaOauthReady(), metaWebhookReady: metaWebhookReady(), aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
+      const out={ ok: db === "connected", service: "climeam-ai-agent-api", version: "0.6.7-pilot-edge-speed", metaAppId: META_APP_ID, metaOauthReady: metaOauthReady(), metaWebhookReady: metaWebhookReady(), aiProvider: GEMINI_API_KEY ? "gemini" : "rule_based", aiModel: GEMINI_API_KEY ? GEMINI_MODEL : null, database: db, publicTables: tables, dbError, time: new Date().toISOString() };
       if(db==="connected") healthCache={at:Date.now(),data:out};
       return json(req,out,db==="connected"?200:503);
     }
