@@ -1,3 +1,10 @@
+## 0.7.0 - Cloudflare Workers + D1 (Supabase removed)
+- Backend moved to Cloudflare Pages Functions (Workers runtime) + D1, same origin climeamai.meatnco.com. No Supabase, no DNS change.
+- All routes rebuilt: auth/admin/client, billing/credits, CRM, bookings, orders, customer invoices, channels, Meta OAuth/webhook, Gemini website chat + widget /api/chat, reports, ERP settings, team, export, audit, MFA.
+- Website chat widget API implemented (was missing). Health about 9ms warm in local D1 test, 39/39 smoke tests pass.
+- Meta URLs become https://climeamai.meatnco.com/webhooks/meta and /api/channels/meta/callback.
+- Deploy steps + secret names in backend/cloudflare/DEPLOY.md. Secrets only in Cloudflare settings.
+
 ## 0.6.6 - Meta instant connect foundation
 - Privacy and data deletion pages for Meta app review.
 - Meta OAuth connect flow for WhatsApp, Facebook and Instagram per workspace.

@@ -1,0 +1,78 @@
+# Climeam v0.7.0 Cloudflare deploy guide (parent browser steps)
+
+Architecture: Cloudflare Pages frontend + Pages Functions API (Workers runtime)
++ D1 database, all same origin https://climeamai.meatnco.com
+API: /api/*  Webhook: /webhooks/meta  Meta callback: /api/channels/meta/callback
+No Supabase. No DNS change. Rollback: re-upload the 0.6.6 Pages ZIP.
+
+Do these in order. Do not put any secret value in chat or files.
+
+## 1. Create D1 database
+Cloudflare dashboard -> Workers & Pages -> D1 SQL Database -> Create database
+Name: climeam-ai-agent
+(Optional: open Console and run backend/cloudflare/schema.sql. The API also
+creates tables automatically on first request.)
+
+## 2. Bind D1 + set variables/secrets on Pages project climeam-ai-agent
+Pages -> climeam-ai-agent -> Settings -> Bindings (Production):
+- D1 database binding: Variable name DB -> climeam-ai-agent
+Settings -> Variables and Secrets (Production):
+- META_APP_ID = 1541403741138669            (plain variable)
+- APP_BASE_URL = https://climeamai.meatnco.com (plain variable)
+- GEMINI_MODEL = gemini-3.1-flash-lite      (plain variable)
+- GEMINI_API_KEY = secret. Create a new key in Google AI Studio project
+  "Climeam AI Agent" and paste only into Cloudflare. (Supabase secret values
+  cannot be read back.)
+- META_APP_SECRET = secret. Meta app 1541403741138669 -> App settings ->
+  Basic -> Show (user enters password) -> copy only into Cloudflare.
+- META_WEBHOOK_VERIFY_TOKEN = secret. Generate a new long random value in
+  the browser, save in Cloudflare, use the same value in Meta webhook setup.
+- META_TOKEN_ENCRYPTION_KEY = secret. Generate a new long random value,
+  save only in Cloudflare. (No Meta tokens are saved yet, so a new key is safe.)
+- ADMIN_SETUP_TOKEN = secret, temporary. Generate long random, only needed
+  for step 4 option B. Delete it after admin is created.
+
+## 3. Upload frontend ZIP
+Pages -> climeam-ai-agent -> Create deployment / Upload assets ->
+climeam-ai-agent-cloudflare-pages-0.7.0.zip (includes functions/ + _routes.json)
+Verify: https://climeamai.meatnco.com/api/health
+Expect: ok true, version 0.7.0-cloudflare-d1, database connected,
+metaOauthReady true, metaWebhookReady true, aiProvider gemini.
+
+## 4. Admin saad@climeam.com (choose ONE)
+Option A, keep current password (preferred): in Supabase dashboard SQL editor
+run: select email, full_name, password_hash from public.users
+where email='saad@climeam.com';
+Copy the hash only inside the browser into Cloudflare D1 Console:
+insert into users(id,email,password_hash,full_name,is_company_admin,preferences,created_at,updated_at)
+values (lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-a'||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))),
+'saad@climeam.com','PASTE_HASH_HERE','Abdullah Al Muttaki Saad',1,'{}',datetime('now'),datetime('now'));
+Never paste the hash in chat.
+Option B, new password: user opens the site, then POST /api/admin/bootstrap
+with setupToken + email saad@climeam.com + a new password the user chooses
+(12+ chars). Then delete ADMIN_SETUP_TOKEN secret in Cloudflare.
+Bootstrap only works while no company admin exists.
+
+## 5. Seed + test
+Sign in as admin, then POST /api/admin/seed (creates Meat & Co. trial
+300 credits + Pilot Test Clinic if missing).
+Test: admin dashboard, Meat & Co. workspace (300/300 credits), Channels page
+shows Connect with Meta + webhook https://climeamai.meatnco.com/webhooks/meta,
+register a test client, website chat reply, billing page, reports page.
+
+## 6. Switch Meta URLs (only after step 3-5 pass)
+Meta app 1541403741138669:
+- Facebook Login / Settings -> Valid OAuth Redirect URIs: add
+  https://climeamai.meatnco.com/api/channels/meta/callback
+- Messenger -> Webhooks: Callback URL https://climeamai.meatnco.com/webhooks/meta
+  Verify token = same value as Cloudflare META_WEBHOOK_VERIFY_TOKEN. Verify and save.
+- Instagram -> Webhooks: same callback + token. Verify and save.
+- WhatsApp webhook still blocked by "access to business Climeam" (unchanged).
+- Privacy https://climeamai.meatnco.com/privacy.html and data deletion
+  https://climeamai.meatnco.com/data-deletion.html stay the same.
+Keep the old Supabase redirect/webhook entries until Meta test passes, then remove.
+
+## 7. After live test
+- Delete ADMIN_SETUP_TOKEN if still present.
+- Supabase project can stay paused/off later; do not delete without user approval.
+- GitHub release v0.7.0 must match the deployed ZIP.

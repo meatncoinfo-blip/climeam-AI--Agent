@@ -1,0 +1,22 @@
+# Climeam AI Agent API - standalone Cloudflare Worker option.
+# Production uses the same code as Pages Functions on climeamai.meatnco.com
+# (frontend/functions/), so no separate Worker domain is required.
+# Fill database_id after creating D1 database "climeam-ai-agent".
+# Secrets (wrangler secret put / dashboard, never in this file):
+#   ADMIN_SETUP_TOKEN, GEMINI_API_KEY, META_APP_SECRET,
+#   META_WEBHOOK_VERIFY_TOKEN, META_TOKEN_ENCRYPTION_KEY
+name = "climeam-ai-agent-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[vars]
+META_APP_ID = "1541403741138669"
+META_GRAPH_VERSION = "v23.0"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+APP_BASE_URL = "https://climeamai.meatnco.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "climeam-ai-agent"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

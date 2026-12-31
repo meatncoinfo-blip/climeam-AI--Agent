@@ -1,0 +1,82 @@
+// Smoke test against a running local Worker: node smoke.mjs http://127.0.0.1:8799
+const BASE = process.argv[2] || "http://127.0.0.1:8799";
+let pass = 0, fail = 0;
+async function call(method, path, body, token, headers = {}) {
+  const r = await fetch(BASE + path, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: r.status, data };
+}
+function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
+
+const health = await call("GET", "/api/health");
+check("health", health.data.ok && health.data.database === "connected", JSON.stringify(health.data).slice(0, 200));
+const boot = await call("POST", "/api/admin/bootstrap", { setupToken: "test-setup-token-local-only", email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
+check("admin bootstrap (or exists)", boot.status === 201 || boot.data.error === "admin_exists", JSON.stringify(boot.data));
+const adminLogin = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });
+check("admin login", Boolean(adminLogin.data.sessionToken), JSON.stringify(adminLogin.data));
+const admin = adminLogin.data.sessionToken;
+const me = await call("GET", "/api/auth/me", null, admin);
+check("admin me", me.data.signedIn && me.data.user.isCompanyAdmin, JSON.stringify(me.data).slice(0, 200));
+const seed = await call("POST", "/api/admin/seed", {}, admin);
+check("seed workspaces", seed.data.ok, JSON.stringify(seed.data));
+const dash = await call("GET", "/api/admin/dashboard", null, admin);
+check("admin dashboard", Array.isArray(dash.data.customers) && dash.data.customers.length >= 2, JSON.stringify(dash.data.totals));
+const meat = dash.data.customers.find(c => c.workspace.businessName === "Meat & Co.");
+check("Meat & Co. 300 credits", meat && meat.credits.limit === 300 && meat.credits.remaining === 300, JSON.stringify(meat?.credits));
+
+const reg = await call("POST", "/api/auth/register", { name: "Test Owner", businessName: "Test Clinic", industry: "clinic", email: "owner@test.example", password: "Test-Client-Pass-2026!", acceptTerms: true, timezone: "Asia/Dhaka" });
+check("client register (or exists)", Boolean(reg.data.sessionToken) || reg.data.error === "account_exists", JSON.stringify(reg.data));
+let client = reg.data.sessionToken;
+if (!client) { const l = await call("POST", "/api/auth/login", { email: "owner@test.example", password: "Test-Client-Pass-2026!" }); client = l.data.sessionToken; }
+check("client login", Boolean(client));
+const cme = await call("GET", "/api/auth/me", null, client);
+const wid = cme.data.workspaceId;
+check("client workspace", Boolean(wid), JSON.stringify(cme.data).slice(0, 200));
+for (const [name, path] of [["client dashboard", `/api/client/workspaces/${wid}/dashboard`], ["setup", "/api/setup"], ["pending", "/api/pending"],
+  ["channels", "/api/channels"], ["billing", "/api/billing"], ["reports", "/api/reports"], ["contacts", "/api/crm/contacts"],
+  ["inbox", "/api/inbox/conversations"], ["bookings", "/api/bookings"], ["orders", "/api/orders"], ["invoices", "/api/invoices"],
+  ["team", "/api/team"], ["erp", "/api/erp"], ["automations", "/api/automations"], ["campaigns", "/api/campaigns"], ["audit", "/api/audit"]]) {
+  const r = await call("GET", path, null, client);
+  check(name, r.status === 200, r.status + " " + JSON.stringify(r.data).slice(0, 160));
+}
+const channels = await call("GET", "/api/channels", null, client);
+check("channels meta urls", channels.data.server.webhookUrl.endsWith("/webhooks/meta") && channels.data.channels.length === 4, JSON.stringify(channels.data.server));
+const contact = await call("POST", "/api/crm/contacts", { name: "Rahim", phone: "01700000000", optIn: true }, client);
+check("create contact", contact.status === 201, JSON.stringify(contact.data));
+const order = await call("POST", "/api/orders", { name: "Rahim", phone: "01700000000", items: [{ name: "Beef", quantity: 2, unitPrice: 800 }], deliveryCharge: 60 }, client);
+check("create order total", order.data.order?.total === 1660, JSON.stringify(order.data).slice(0, 200));
+const inv = await call("POST", "/api/invoices", { orderId: order.data.order.id }, client);
+check("invoice from order", Boolean(inv.data.invoice?.number), JSON.stringify(inv.data).slice(0, 200));
+const booking = await call("POST", "/api/bookings", { name: "Rahim", phone: "01700000000", service: "Checkup", date: "2027-01-05", time: "10:00" }, client);
+check("create booking", Boolean(booking.data.booking?.reference), JSON.stringify(booking.data).slice(0, 200));
+const pack = await call("POST", "/api/billing/pack", { packs: 1 }, client);
+check("credit pack invoice", pack.data.invoice?.total === 19, JSON.stringify(pack.data).slice(0, 200));
+const ai = await call("POST", "/api/ai/test-reply", { message: "What is your price?" }, client);
+check("ai test reply", Boolean(ai.data.reply?.text), JSON.stringify(ai.data).slice(0, 200));
+// website chat widget
+const setup = await call("GET", "/api/setup", null, client);
+const wkey = setup.data.widget.key;
+const cfg = await call("GET", `/api/chat/${wkey}/config`);
+check("widget config", Boolean(cfg.data.business), JSON.stringify(cfg.data).slice(0, 160));
+const start = await call("POST", `/api/chat/${wkey}/start`, {});
+check("widget start", Boolean(start.data.token));
+const chat = await call("POST", `/api/chat/${wkey}/messages`, { text: "Hello, I want to book" }, null, { "x-chat-token": start.data.token });
+check("widget reply", Boolean(chat.data.reply?.text), JSON.stringify(chat.data).slice(0, 200));
+// meta webhook verify + signed post (no channel connected: saved 0, still 200)
+const verify = await fetch(BASE + "/webhooks/meta?hub.mode=subscribe&hub.verify_token=test-verify-local&hub.challenge=CH123");
+check("meta webhook verify", (await verify.text()) === "CH123");
+const payload = JSON.stringify({ object: "page", entry: [{ id: "123", messaging: [{ sender: { id: "u1" }, message: { mid: "m1", text: "hi" } }] }] });
+const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("test-meta-secret-local"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
+const sig = "sha256=" + [...new Uint8Array(mac)].map(x => x.toString(16).padStart(2, "0")).join("");
+const hook = await fetch(BASE + "/webhooks/meta", { method: "POST", headers: { "Content-Type": "application/json", "x-hub-signature-256": sig }, body: payload });
+const hookData = await hook.json();
+check("meta webhook signed post", hook.status === 200 && hookData.received === 1, JSON.stringify(hookData));
+// isolation: client cannot read admin
+const denied = await call("GET", "/api/admin/dashboard", null, client);
+check("client blocked from admin", denied.status === 403, String(denied.status));
+// timing
+const t0 = Date.now(); await call("GET", "/api/health"); const t1 = Date.now();
+console.log(`health warm ms: ${t1 - t0}`);
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
