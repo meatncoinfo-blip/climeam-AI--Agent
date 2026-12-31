@@ -32,6 +32,7 @@
     if (!name) return win.location.replace(base + '/overview');
     if (!SCREENS[name]) return A.notFound();
     var t = (NAV.filter(function (x) { return x[0] === name; })[0] || [0, 'Customer'])[1], hash = win.location.hash;
+    shell(name === 'customer' ? 'customers' : name, t, [heading(t), h('p', { class: 'loading', role: 'status' }, 'Loading dashboard...')]);
     get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); }).catch(function (e) { e = A.explain(e); if (e.status === 401) return A.refresh().then(function () { A.go('#/signin'); }); shell(name, t, [heading(t), note('bad', e.message)]); });
   }
   A.route(/^\/company(?:\/([\w-]+))?(?:\/([\w-]+))?$/, function (name, sub) {

@@ -1,3 +1,11 @@
+## 0.7.7 - No setup token for first admin, fix admin session/dashboard stuck
+
+- First admin creation needs no setup token (owner deleted it). Safety: only saad@climeam.com, only while zero company admins exist, rate limited, one conditional atomic claim. After an admin exists bootstrap stays closed (409); no unauthenticated password reset.
+- Bootstrap returns a live session (cookie + token) and seeds Meat & Co. + Pilot Test Clinic in the same response, removing the second-login step that could lose the session. Upgrading an existing owner account clears stale MFA/temporary-password state.
+- Admin dashboard renders a loading shell immediately (no stuck sign-in screen), customers load in parallel, enter() goes straight to #/company/overview and verifies the admin session before navigating.
+- Stale home-promise/API cache cleared on sign-in/out so a signed-out me cannot overwrite a fresh session.
+- Create-admin form shows only when no admin exists yet.
+
 ## 0.7.6 - Fix /admin redirect loop
 
 - Root cause: `_redirects` rewrite `/admin -> /admin.html` looped with Pages clean URLs (`/admin.html` 308 -> `/admin`); live `/admin` returned 308 to itself.

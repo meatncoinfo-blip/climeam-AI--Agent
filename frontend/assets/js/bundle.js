@@ -602,7 +602,7 @@
     if(cacheable&&win.__apiCache[cacheKey]&&Date.now()-win.__apiCache[cacheKey].at<20000)return Promise.resolve(win.__apiCache[cacheKey].data);
     if(cacheable&&win.__apiFlight[cacheKey])return win.__apiFlight[cacheKey]; var ctl=window.AbortController?new AbortController():null; var timer=ctl?setTimeout(function(){ctl.abort();},12000):null; var tok=''; try{tok=win.localStorage.getItem('climeam.session')||'';}catch(e){} var hd=body?{'Content-Type':'application/json'}:{}; if(tok)hd.Authorization='Bearer '+tok; var flight=fetch(base+path, { method: method, credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined, signal: ctl?ctl.signal:undefined })
       .catch(function () { throw { status: 0, message: 'No connection. Please check your internet and try again.' }; })
-      .then(function (r) { if(timer)clearTimeout(timer); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok) throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){}} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){try{win.localStorage.removeItem('climeam.session');}catch(e){}} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
+      .then(function (r) { if(timer)clearTimeout(timer); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok) throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} win.__homePromise=null; win.__apiCache={};} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){try{win.localStorage.removeItem('climeam.session');}catch(e){} win.__homePromise=null;} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
     if(cacheable){win.__apiFlight[cacheKey]=flight; flight.then(function(){delete win.__apiFlight[cacheKey];},function(){delete win.__apiFlight[cacheKey];});}
     return flight;
   }
@@ -1181,7 +1181,7 @@
 
   // ---------- Who is signed in ----------
   A.refresh = function () {
-    var first = win.__homePromise ? win.__homePromise.then(function (h) { if (h && h.me) { A.__home = h; return h.me; } return A.raw('GET', '/api/auth/me'); }).catch(function () { return A.raw('GET', '/api/auth/me'); }) : A.raw('GET', '/api/auth/me');
+    var first = win.__homePromise ? win.__homePromise.then(function (h) { if (h && h.me && h.me.signedIn) { A.__home = h; return h.me; } return A.raw('GET', '/api/auth/me'); }).catch(function () { return A.raw('GET', '/api/auth/me'); }) : A.raw('GET', '/api/auth/me');
     return first.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; }).catch(function () { A.me = { signedIn: false }; A.online = false; }).then(function () {
       if (A.me.signedIn && A.me.preferences) { var p = A.me.preferences; win.ClimeamTheme.set({ palette: p.palette, mode: p.colorMode }); if (I.get() !== p.language) return I.set(p.language); }
     });
@@ -1192,7 +1192,7 @@
   }
   function saved(ok) { A.toast(ok ? 'Saved to your account.' : 'Saved on this device only.'); }
   function enter() {
-    return A.refresh().then(function () { if (win.ADMIN_PAGE) return A.go('#/company'); if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+    return A.refresh().then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Sign-in did not stick. Please sign in again.', fields: {} }; return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
 
@@ -1202,7 +1202,7 @@
     var me = A.me, staff = win.ADMIN_PAGE;
     /* sign-in fields always show (live fix) */
     if (staff && me.signedIn && !me.user.isCompanyAdmin) return authPage('No access', [h('h1', {}, 'No staff access'), h('p', {}, own(me.user.email)), A.note('warn', 'This page is only for the Climeam team.'), btn('Sign out', A.signOut, 'quiet')]);
-    if (me.signedIn) return A.go(staff ? '#/company' : '#/app/home');
+    if (me.signedIn) return A.go(staff ? '#/company/overview' : '#/app/home');
     // Signed in with the temporary password from the email. The server opens nothing until an own password is saved.
     if (me.firstPassword) return authPage('Choose your password', [h('h1', {}, 'Choose your own password'), h('p', {}, own(me.firstPassword.email)), h('p', {}, 'The temporary password stops working after this step.'),
       form([field('New password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Save and open my dashboard', function (d) { return A.raw('POST', '/api/auth/first-password', d).then(enter); }),
@@ -1220,8 +1220,13 @@
     authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
       form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(); }); }),
       h('p', { class: 'small' }, 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
-      staff && h('hr', {}), staff && h('h2', {}, 'First time? Create company admin'), staff && h('p', { class: 'small' }, 'Only if no admin exists yet. Use the ADMIN_SETUP_TOKEN from Cloudflare secrets. This creates saad@climeam.com, signs in and seeds Meat & Co. + Pilot Test Clinic.'),
-      staff && form([field('Setup token', 'setupToken', { type: 'password', autocomplete: 'off' }), field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Your name', 'name', { value: 'Abdullah Al Muttaki Saad', autocomplete: 'name' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Create admin and open dashboard', function (d) { return A.raw('POST', '/api/admin/bootstrap', d).then(function () { return A.raw('POST', '/api/auth/login', { email: d.email, password: d.password }); }).then(function () { return A.raw('POST', '/api/admin/seed', {}).catch(function () { return null; }); }).then(enter); })]);
+      staff && h('div', { id: 'adminBootstrap' }, h('p', { class: 'small' }, 'Checking first-time admin setup...'))]);
+    if (staff) A.raw('GET', '/api/admin/bootstrap/status').then(function (st) {
+      var box = doc.getElementById('adminBootstrap'); if (!box) return;
+      if (st.adminExists) { box.replaceChildren(); return; }
+      box.replaceChildren(h('hr', {}), h('h2', {}, 'First time? Create company admin'), h('p', { class: 'small' }, 'No setup token needed. Only saad@climeam.com can become the first admin, and this form closes forever once an admin exists. It creates the admin, signs in and seeds Meat & Co. + Pilot Test Clinic.'),
+        form([field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Your name', 'name', { value: 'Abdullah Al Muttaki Saad', autocomplete: 'name' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Create admin and open dashboard', function (d) { return A.raw('POST', '/api/admin/bootstrap', d).then(enter); }));
+    }).catch(function () { var box = doc.getElementById('adminBootstrap'); if (box) box.replaceChildren(); });
   }
   A.industryOptions = function () { return Object.keys(win.Climeam.industries).map(function (k) { return [k, win.Climeam.industries[k].label]; }).concat([['other', 'Other']]); };
   A.signIn = signIn;
@@ -1972,6 +1977,7 @@
     if (!name) return win.location.replace(base + '/overview');
     if (!SCREENS[name]) return A.notFound();
     var t = (NAV.filter(function (x) { return x[0] === name; })[0] || [0, 'Customer'])[1], hash = win.location.hash;
+    shell(name === 'customer' ? 'customers' : name, t, [heading(t), h('p', { class: 'loading', role: 'status' }, 'Loading dashboard...')]);
     get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); }).catch(function (e) { e = A.explain(e); if (e.status === 401) return A.refresh().then(function () { A.go('#/signin'); }); shell(name, t, [heading(t), note('bad', e.message)]); });
   }
   A.route(/^\/company(?:\/([\w-]+))?(?:\/([\w-]+))?$/, function (name, sub) {

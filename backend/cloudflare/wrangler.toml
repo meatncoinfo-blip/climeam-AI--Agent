@@ -3,7 +3,7 @@
 # climeamai.meatnco.com, so no separate Worker domain is required.
 # Fill database_id after creating D1 database "climeam-ai-agent".
 # Secrets (wrangler secret put / dashboard, never in this file):
-#   ADMIN_SETUP_TOKEN, META_APP_SECRET, GEMINI_API_KEY (optional fallback),
+#   META_APP_SECRET, GEMINI_API_KEY (optional fallback),
 #   META_WEBHOOK_VERIFY_TOKEN, META_TOKEN_ENCRYPTION_KEY
 name = "climeam-ai-agent-api"
 main = "src/index.js"

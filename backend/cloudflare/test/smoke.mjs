@@ -4,16 +4,25 @@ let pass = 0, fail = 0;
 async function call(method, path, body, token, headers = {}) {
   const r = await fetch(BASE + path, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
   const text = await r.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
-  return { status: r.status, data };
+  return { status: r.status, data, headers: r.headers };
 }
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.6-cloudflare-admin-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.7-cloudflare-admin-session-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
-check("admin bootstrap status", bootStatus.data.ok && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
-const boot = await call("POST", "/api/admin/bootstrap", { setupToken: "test-setup-token-local-only", email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
-check("admin bootstrap (or exists)", boot.status === 201 || boot.data.error === "admin_exists", JSON.stringify(boot.data));
+check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
+const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
+check("bootstrap owner email only", wrongAdmin.status === 403 || wrongAdmin.data.error === "admin_exists", wrongAdmin.status + " " + JSON.stringify(wrongAdmin.data));
+const boot = await call("POST", "/api/admin/bootstrap", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
+check("admin bootstrap no token (or exists)", (boot.status === 201 && Boolean(boot.data.sessionToken)) || boot.data.error === "admin_exists", JSON.stringify(boot.data));
+if (boot.data.sessionToken) {
+  check("bootstrap sets session cookie", (boot.headers.get("set-cookie") || "").includes("HttpOnly"), boot.headers.get("set-cookie") || "none");
+  const bootMe = await call("GET", "/api/auth/me", null, boot.data.sessionToken);
+  check("bootstrap session persists", bootMe.data.signedIn && bootMe.data.user.isCompanyAdmin, JSON.stringify(bootMe.data).slice(0, 200));
+  const again = await call("POST", "/api/admin/bootstrap", { email: "saad@climeam.com", password: "Another-Admin-Pass-2026!", name: "Saad" });
+  check("bootstrap closed after first admin", again.status === 409 && again.data.error === "admin_exists", again.status + " " + JSON.stringify(again.data));
+}
 const adminLogin = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });
 check("admin login", Boolean(adminLogin.data.sessionToken), JSON.stringify(adminLogin.data));
 const admin = adminLogin.data.sessionToken;

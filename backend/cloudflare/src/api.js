@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.7.6-cloudflare-admin-fix";
+export const VERSION = "0.7.7-cloudflare-admin-session-fix";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -563,6 +563,23 @@ export async function handle(req,env){
       await audit(db,{user:{id:userId}},temp?"trial_created":"account_created",workspaceId);
       return {userId,workspaceId};
     }
+
+    async function seedWorkspaces(ctx){
+      const existing=await all(db,"SELECT id,business_name FROM workspaces");
+      const made=[];
+      if(!existing.some(w=>w.business_name==="Meat & Co.")){
+        const w=await createWorkspace(db,{business:"Meat & Co.",mail:"meatnco.info@gmail.com",industry:"ecommerce",zone:"Asia/Dhaka",creditsLimit:300,creditDays:30,trialDays:14});
+        w.data.currency="BDT"; w.data.agent.about="Online halal meat and fish shop in Uttara, Dhaka. Delivery only, no physical store yet.";
+        w.data.agent.delivery="Regular delivery 1 day, special items 3 days. Dhaka delivery.";
+        w.data.billingProfile.companyName="Meat & Co."; await saveWorkspace(db,w); made.push("Meat & Co.");
+      }
+      if(!existing.some(w=>w.business_name==="Pilot Test Clinic")){
+        await createWorkspace(db,{business:"Pilot Test Clinic",mail:"clinic@example.com",industry:"clinic",zone:"Australia/Sydney"});
+        made.push("Pilot Test Clinic");
+      }
+      await audit(db,ctx,"seed_workspaces",null,{made});
+      return made;
+    }
     const zoneOf=(z)=>{ try{ new Intl.DateTimeFormat("en",{timeZone:z||"UTC"}); return z||"UTC"; }catch{ return "UTC"; } };
     const industryOf=(i)=>["clinic","restaurant","salon","automobile","ecommerce","other"].includes(i)?i:"other";
     if(path==="/api/auth/register"&&method==="POST"){
@@ -603,23 +620,34 @@ export async function handle(req,env){
     }
     if(path==="/api/admin/bootstrap/status"&&method==="GET"){
       const n=await one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1");
-      return json({ok:true,adminExists:(n?.n||0)>0,setupReady:Boolean(env.ADMIN_SETUP_TOKEN),adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
+      return json({ok:true,adminExists:(n?.n||0)>0,setupReady:(n?.n||0)===0,tokenRequired:false,adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
     }
     if(path==="/api/admin/bootstrap"&&method==="POST"){
-      const want=env.ADMIN_SETUP_TOKEN||"";
-      if(!want) err(501,"setup_not_connected","Admin setup is not connected. Owner must set ADMIN_SETUP_TOKEN in Cloudflare secrets first.");
-      if(!body.setupToken||!safeEq(body.setupToken,want)) err(403,"wrong_setup_token","Setup token is not correct.");
+      // No setup token (owner removed it 2026-12-31). Safety instead:
+      // only the owner email, only while ZERO company admins exist, rate
+      // limited, and the claim is one conditional write so two requests
+      // cannot both become admin. Once an admin exists this stays closed;
+      // there is deliberately no unauthenticated password reset here.
       const mail=emailOf(body.email),pw=text(body.password,1,128,"password"),name=text(body.name,1,100,"name");
+      if(mail!=="saad@climeam.com") err(403,"admin_email_only","First admin must be saad@climeam.com.",{email:"Use saad@climeam.com."});
       checkPassword(pw,mail);
-      const n=await one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1");
-      if((n?.n||0)>0) err(409,"admin_exists","A company admin already exists. Bootstrap is closed.");
+      const attemptId=await attempt(db,"admin_bootstrap",mail,ip);
       const existingUser=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
       const userId=existingUser?.id||uid(), hash=await hashPassword(pw);
-      if(existingUser) await run(db,"UPDATE users SET password_hash=?,full_name=?,is_company_admin=1,password_changed_at=?,disabled_at=NULL,temporary_password_until=NULL,updated_at=? WHERE id=?",hash,name,nowIso(),nowIso(),userId);
-      else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,password_changed_at,preferences,created_at,updated_at) VALUES(?,?,?,?,1,?,?,?,?)",
+      let claim;
+      if(existingUser) claim=await run(db,"UPDATE users SET password_hash=?,full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,password_changed_at=?,disabled_at=NULL,temporary_password_until=NULL,updated_at=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM users WHERE is_company_admin=1)",hash,name,nowIso(),nowIso(),userId);
+      else claim=await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,password_changed_at,preferences,created_at,updated_at) SELECT ?,?,?,?,1,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE is_company_admin=1)",
         userId,mail,hash,name,nowIso(),JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso());
+      if((claim?.meta?.changes||0)!==1) err(409,"admin_exists","A company admin already exists. Sign in with the admin password.");
+      await succeeded(db,attemptId);
       await audit(db,{user:{id:userId}},"company_admin_created");
-      return json({ok:true,userId,next:"Remove ADMIN_SETUP_TOKEN secret now, then sign in."},201);
+      const made=await seedWorkspaces({user:{id:userId}});
+      // Return a live session in this same response. The old flow made the
+      // browser log in again as a second step; if that step hit MFA state
+      // or a stale session, the dashboard hung and the session was lost.
+      const mem=await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId);
+      const token=await startSession(db,req,userId,mem?.workspace_id||null);
+      return json({ok:true,userId,sessionToken:token,seeded:made,next:"Admin created and signed in."},201,{"Set-Cookie":cookieHeader(token)});
     }
     // one-time links (password reset / team invite)
     if(path==="/api/auth/link/check"&&method==="POST"){
@@ -787,9 +815,7 @@ export async function handle(req,env){
     // ---- company admin ----
     async function adminCustomers(){
       const rows=await all(db,"SELECT * FROM workspaces ORDER BY created_at DESC LIMIT 500");
-      const out=[];
-      for(const r of rows) out.push(await fullView(db,{...r,data:J(r.data,{})}));
-      return out;
+      return Promise.all(rows.map(r=>fullView(db,{...r,data:J(r.data,{})})))
     }
     if((path==="/api/admin/dashboard"||path==="/api/admin/customers")&&method==="GET"){
       requireAdmin(ctx);
@@ -813,20 +839,7 @@ export async function handle(req,env){
     }
     if(path==="/api/admin/seed"&&method==="POST"){
       requireAdmin(ctx);
-      const existing=await all(db,"SELECT id,business_name FROM workspaces");
-      const made=[];
-      if(!existing.some(w=>w.business_name==="Meat & Co.")){
-        const w=await createWorkspace(db,{business:"Meat & Co.",mail:"meatnco.info@gmail.com",industry:"ecommerce",zone:"Asia/Dhaka",creditsLimit:300,creditDays:30,trialDays:14});
-        w.data.currency="BDT"; w.data.agent.about="Online halal meat and fish shop in Uttara, Dhaka. Delivery only, no physical store yet.";
-        w.data.agent.delivery="Regular delivery 1 day, special items 3 days. Dhaka delivery.";
-        w.data.billingProfile.companyName="Meat & Co."; await saveWorkspace(db,w); made.push("Meat & Co.");
-      }
-      if(!existing.some(w=>w.business_name==="Pilot Test Clinic")){
-        await createWorkspace(db,{business:"Pilot Test Clinic",mail:"clinic@example.com",industry:"clinic",zone:"Australia/Sydney"});
-        made.push("Pilot Test Clinic");
-      }
-      await audit(db,ctx,"seed_workspaces",null,{made});
-      return json({ok:true,made});
+      return json({ok:true,made:await seedWorkspaces(ctx)});
     }
     if(path==="/api/admin/settings"&&method==="GET"){
       requireAdmin(ctx);

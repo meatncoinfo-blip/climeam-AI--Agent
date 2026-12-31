@@ -1,4 +1,4 @@
-# Climeam v0.7.6 Cloudflare deploy guide (parent browser steps)
+# Climeam v0.7.7 Cloudflare deploy guide (parent browser steps)
 
 Architecture: Cloudflare Pages frontend + _worker.js advanced-mode API (Workers runtime).
 IMPORTANT: dashboard ZIP upload does NOT compile a functions/ directory (uploaded
@@ -34,23 +34,24 @@ Settings -> Variables and Secrets (Production):
   the browser, save in Cloudflare, use the same value in Meta webhook setup.
 - META_TOKEN_ENCRYPTION_KEY = secret. Generate a new long random value,
   save only in Cloudflare. (No Meta tokens are saved yet, so a new key is safe.)
-- ADMIN_SETUP_TOKEN = secret, temporary. Generate long random, only needed
-  for step 4 option B. Delete it after admin is created.
+- No ADMIN_SETUP_TOKEN: first-admin creation is token-free (owner email only,
+  only while zero admins exist). Delete that secret if still present.
 
 ## 3. Upload frontend ZIP
 Pages -> climeam-ai-agent -> Create deployment / Upload assets ->
-climeam-ai-agent-cloudflare-pages-0.7.6.zip (root _worker.js + _routes.json, no functions/)
+climeam-ai-agent-cloudflare-pages-0.7.7.zip (root _worker.js + _routes.json, no functions/)
 Verify: https://climeamai.meatnco.com/api/health
-Expect: JSON (not HTML), ok true, version 0.7.6-cloudflare-admin-fix, database connected,
+Expect: JSON (not HTML), ok true, version 0.7.7-cloudflare-admin-session-fix, database connected,
 metaOauthReady true, metaWebhookReady true, aiProvider cloudflare,
 aiModel @cf/meta/llama-3.1-8b-instruct-fp8-fast. If aiProvider is rule_based,
 the AI binding is missing: add Workers AI binding named AI, then redeploy.
 
 ## 4. Admin saad@climeam.com
 Admin URL: https://climeamai.meatnco.com/admin  (also #/admin and #/login redirect there)
-If no admin exists: open /admin, use "First time? Create company admin" with
-ADMIN_SETUP_TOKEN + saad@climeam.com + new password. It signs in and seeds
-Meat & Co. + Pilot Test Clinic. Then delete ADMIN_SETUP_TOKEN secret.
+If no admin exists: open /admin, use "First time? Create company admin"
+(no setup token) with saad@climeam.com + new password. It signs in and seeds
+Meat & Co. + Pilot Test Clinic in the same response. The form disappears
+once an admin exists.
 (choose ONE below only if that form is unavailable)
 WARNING (0.7.4): Workers cannot verify PBKDF2 hashes above 100,000 iterations.
 A Supabase hash at 210,000 copied in Option A will NOT sign in. Prefer
@@ -64,10 +65,10 @@ insert into users(id,email,password_hash,full_name,is_company_admin,preferences,
 values (lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||'-4'||substr(lower(hex(randomblob(2))),2)||'-a'||substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))),
 'saad@climeam.com','PASTE_HASH_HERE','Abdullah Al Muttaki Saad',1,'{}',datetime('now'),datetime('now'));
 Never paste the hash in chat.
-Option B, new password: user opens the site, then POST /api/admin/bootstrap
-with setupToken + email saad@climeam.com + a new password the user chooses
-(12+ chars). Then delete ADMIN_SETUP_TOKEN secret in Cloudflare.
-Bootstrap only works while no company admin exists.
+Option B, new password: user opens /admin and creates the first admin with
+saad@climeam.com + a new password they choose (12+ chars). No setup token.
+Bootstrap only works while no company admin exists; after that it returns
+409 and there is no unauthenticated reset.
 
 ## 5. Seed + test
 Sign in as admin, then POST /api/admin/seed (creates Meat & Co. trial
@@ -90,6 +91,6 @@ Meta app 1541403741138669:
 Keep the old Supabase redirect/webhook entries until Meta test passes, then remove.
 
 ## 7. After live test
-- Delete ADMIN_SETUP_TOKEN if still present.
+- ADMIN_SETUP_TOKEN is not used; delete it if still present.
 - Supabase project can stay paused/off later; do not delete without user approval.
-- GitHub release v0.7.6 must match the deployed ZIP.
+- GitHub release v0.7.7 must match the deployed ZIP.
