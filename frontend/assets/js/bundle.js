@@ -1219,11 +1219,15 @@
     }
     authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
       form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(); }); }),
-      h('p', { class: 'small' }, 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account'))]);
+      h('p', { class: 'small' }, 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
+      staff && h('hr', {}), staff && h('h2', {}, 'First time? Create company admin'), staff && h('p', { class: 'small' }, 'Only if no admin exists yet. Use the ADMIN_SETUP_TOKEN from Cloudflare secrets. This creates saad@climeam.com, signs in and seeds Meat & Co. + Pilot Test Clinic.'),
+      staff && form([field('Setup token', 'setupToken', { type: 'password', autocomplete: 'off' }), field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Your name', 'name', { value: 'Abdullah Al Muttaki Saad', autocomplete: 'name' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Create admin and open dashboard', function (d) { return A.raw('POST', '/api/admin/bootstrap', d).then(function () { return A.raw('POST', '/api/auth/login', { email: d.email, password: d.password }); }).then(function () { return A.raw('POST', '/api/admin/seed', {}).catch(function () { return null; }); }).then(enter); })]);
   }
   A.industryOptions = function () { return Object.keys(win.Climeam.industries).map(function (k) { return [k, win.Climeam.industries[k].label]; }).concat([['other', 'Other']]); };
   A.signIn = signIn;
-  A.route(/^\/signin$/, function () { signIn(false); });
+  A.route(/^\/(?:signin|login)$/, function () { signIn(false); });
+  A.route(/^\/admin(?:\/(?:login|signin))?$/, function () { win.location.href = '/admin' + (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin ? '#/company/overview' : '#/signin'); });
+  if (!win.ADMIN_PAGE) A.route(/^\/company(?:\/.*)?$/, function () { win.location.href = '/admin' + win.location.hash; });
   A.route(/^\/signup(?:\/(\w+))?$/, function (plan) { signIn(true, plan); });
   A.useLink = function (token) { linkToken = token; authPage('Open link', [A.later(A.raw('POST', '/api/auth/link/check', { token: token }), drawLink)]); };
   function drawLink(l) {
@@ -2077,7 +2081,7 @@
 /* The last file: decides which page opens first. */
 (function (win) {
   var A = win.App, path = win.location.pathname.replace(/\/$/, '');
-  win.ADMIN_PAGE = path === '/admin';
+  win.ADMIN_PAGE = path === '/admin' || path === '/admin.html';
   document.getElementById('skip').addEventListener('click', function (e) { e.preventDefault(); document.getElementById('main').focus(); });
 
   // The chat page of one business. It is also what the button on a customer's website opens.
@@ -2093,7 +2097,7 @@
   if (/^#\/c\//.test(win.location.hash)) return A.render();
   try { if (win.localStorage.getItem('climeam.session') && /^#\/app(\/|$)/.test(win.location.hash || '#/app/home')) win.__homePromise = A.raw('GET', '/api/client/home').catch(function () { return null; }); } catch (e) {}
   var ready = Promise.all([A.refresh(), A.loadSite()]), shown = false;
-  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|app)/ : /^#\/(company|account|signin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin'); A.render(); }
+  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|login|admin|app)/ : /^#\/(company|account|signin|login|admin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin'); A.render(); }
   ready.then(function () { if (!shown) show(); else if (!win.ADMIN_PAGE && !link) A.render(true); });
   setTimeout(show, 900); // never leave a fresh visit on Loading while the API wakes up
 })(window);

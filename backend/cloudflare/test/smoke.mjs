@@ -9,7 +9,9 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.4-cloudflare-register-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.5-cloudflare-admin-routes" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+const bootStatus = await call("GET", "/api/admin/bootstrap/status");
+check("admin bootstrap status", bootStatus.data.ok && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const boot = await call("POST", "/api/admin/bootstrap", { setupToken: "test-setup-token-local-only", email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
 check("admin bootstrap (or exists)", boot.status === 201 || boot.data.error === "admin_exists", JSON.stringify(boot.data));
 const adminLogin = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });

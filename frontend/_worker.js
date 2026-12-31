@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.7.4-cloudflare-register-fix";
+const VERSION = "0.7.5-cloudflare-admin-routes";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -602,6 +602,10 @@ async function handle(req,env){
       await audit(db,{user:{id:u.id}},"login");
       return json({ok:true,sessionToken:token,mfaRequired:mfaPending},200,{"Set-Cookie":cookieHeader(token)});
     }
+    if(path==="/api/admin/bootstrap/status"&&method==="GET"){
+      const n=await one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1");
+      return json({ok:true,adminExists:(n?.n||0)>0,setupReady:Boolean(env.ADMIN_SETUP_TOKEN),adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
+    }
     if(path==="/api/admin/bootstrap"&&method==="POST"){
       const want=env.ADMIN_SETUP_TOKEN||"";
       if(!want) err(501,"setup_not_connected","Admin setup is not connected. Owner must set ADMIN_SETUP_TOKEN in Cloudflare secrets first.");
@@ -610,9 +614,11 @@ async function handle(req,env){
       checkPassword(pw,mail);
       const n=await one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1");
       if((n?.n||0)>0) err(409,"admin_exists","A company admin already exists. Bootstrap is closed.");
-      const userId=uid();
-      await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,password_changed_at,preferences,created_at,updated_at) VALUES(?,?,?,?,1,?,?,?,?)",
-        userId,mail,await hashPassword(pw),name,nowIso(),JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso());
+      const existingUser=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
+      const userId=existingUser?.id||uid(), hash=await hashPassword(pw);
+      if(existingUser) await run(db,"UPDATE users SET password_hash=?,full_name=?,is_company_admin=1,password_changed_at=?,disabled_at=NULL,temporary_password_until=NULL,updated_at=? WHERE id=?",hash,name,nowIso(),nowIso(),userId);
+      else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,password_changed_at,preferences,created_at,updated_at) VALUES(?,?,?,?,1,?,?,?,?)",
+        userId,mail,hash,name,nowIso(),JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso());
       await audit(db,{user:{id:userId}},"company_admin_created");
       return json({ok:true,userId,next:"Remove ADMIN_SETUP_TOKEN secret now, then sign in."},201);
     }

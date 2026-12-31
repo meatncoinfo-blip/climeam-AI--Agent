@@ -1,3 +1,8 @@
+## 0.7.5 - Fix admin page does not exist
+- Clear admin routes: /admin, /admin.html, #/admin, #/login, #/company redirect to admin.
+- Admin first-time create form on /admin for saad@climeam.com (setup token), auto sign-in + seed.
+- Bootstrap upgrades existing saad user if no admin yet; bootstrap status API.
+
 ## 0.7.4 - Fix live create account server error
 - Root cause: password hashing used PBKDF2 210,000 iterations. Cloudflare Workers WebCrypto rejects PBKDF2 above 100,000 iterations in production, so live register (and login/bootstrap) returned 500 "Something went wrong on the server" while local tests passed.
 - Fix: PBKDF2 pinned to the Workers maximum 100,000 iterations for new hashes. Stored hashes above the cap now fail as wrong password (reset required) instead of 500. Note: a Supabase-copied admin hash at 210,000 cannot be verified on Workers; use bootstrap/reset for admin.
