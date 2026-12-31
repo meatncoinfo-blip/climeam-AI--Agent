@@ -1,4 +1,4 @@
-# Climeam v0.7.2 Cloudflare deploy guide (parent browser steps)
+# Climeam v0.7.3 Cloudflare deploy guide (parent browser steps)
 
 Architecture: Cloudflare Pages frontend + _worker.js advanced-mode API (Workers runtime).
 IMPORTANT: dashboard ZIP upload does NOT compile a functions/ directory (uploaded
@@ -19,13 +19,15 @@ creates tables automatically on first request.)
 ## 2. Bind D1 + set variables/secrets on Pages project climeam-ai-agent
 Pages -> climeam-ai-agent -> Settings -> Bindings (Production):
 - D1 database binding: Variable name DB -> climeam-ai-agent
+- Workers AI binding: Variable name AI -> Workers AI (required for primary AI bot; no API key)
 Settings -> Variables and Secrets (Production):
 - META_APP_ID = 1541403741138669            (plain variable)
 - APP_BASE_URL = https://climeamai.meatnco.com (plain variable)
-- GEMINI_MODEL = gemini-3.1-flash-lite      (plain variable)
-- GEMINI_API_KEY = secret. Create a new key in Google AI Studio project
-  "Climeam AI Agent" and paste only into Cloudflare. (Supabase secret values
-  cannot be read back.)
+- CLOUDFLARE_AI_MODEL = @cf/meta/llama-3.1-8b-instruct-fp8-fast (plain variable, optional; code default is same)
+- GEMINI_MODEL = gemini-3.1-flash-lite      (plain variable, fallback only)
+- GEMINI_API_KEY = optional fallback secret only. Cloudflare Workers AI is
+  primary and needs no key/billing for the free 10,000 Neurons/day allocation.
+  Do not set up Gemini billing just for this deploy.
 - META_APP_SECRET = secret. Meta app 1541403741138669 -> App settings ->
   Basic -> Show (user enters password) -> copy only into Cloudflare.
 - META_WEBHOOK_VERIFY_TOKEN = secret. Generate a new long random value in
@@ -37,10 +39,12 @@ Settings -> Variables and Secrets (Production):
 
 ## 3. Upload frontend ZIP
 Pages -> climeam-ai-agent -> Create deployment / Upload assets ->
-climeam-ai-agent-cloudflare-pages-0.7.2.zip (root _worker.js + _routes.json, no functions/)
+climeam-ai-agent-cloudflare-pages-0.7.3.zip (root _worker.js + _routes.json, no functions/)
 Verify: https://climeamai.meatnco.com/api/health
-Expect: JSON (not HTML), ok true, version 0.7.2-cloudflare-d1-worker, database connected,
-metaOauthReady true, metaWebhookReady true, aiProvider gemini.
+Expect: JSON (not HTML), ok true, version 0.7.3-cloudflare-workers-ai, database connected,
+metaOauthReady true, metaWebhookReady true, aiProvider cloudflare,
+aiModel @cf/meta/llama-3.1-8b-instruct-fp8-fast. If aiProvider is rule_based,
+the AI binding is missing: add Workers AI binding named AI, then redeploy.
 
 ## 4. Admin saad@climeam.com (choose ONE)
 Option A, keep current password (preferred): in Supabase dashboard SQL editor
@@ -61,7 +65,8 @@ Sign in as admin, then POST /api/admin/seed (creates Meat & Co. trial
 300 credits + Pilot Test Clinic if missing).
 Test: admin dashboard, Meat & Co. workspace (300/300 credits), Channels page
 shows Connect with Meta + webhook https://climeamai.meatnco.com/webhooks/meta,
-register a test client, website chat reply, billing page, reports page.
+register a test client, AI test reply (decision cloudflare), website chat reply,
+billing page, reports page, client dashboard/home speed.
 
 ## 6. Switch Meta URLs (only after step 3-5 pass)
 Meta app 1541403741138669:
@@ -78,4 +83,4 @@ Keep the old Supabase redirect/webhook entries until Meta test passes, then remo
 ## 7. After live test
 - Delete ADMIN_SETUP_TOKEN if still present.
 - Supabase project can stay paused/off later; do not delete without user approval.
-- GitHub release v0.7.2 must match the deployed ZIP.
+- GitHub release v0.7.3 must match the deployed ZIP.

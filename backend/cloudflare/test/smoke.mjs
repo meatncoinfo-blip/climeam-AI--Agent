@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health", health.data.ok && health.data.database === "connected", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.3-cloudflare-workers-ai" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const boot = await call("POST", "/api/admin/bootstrap", { setupToken: "test-setup-token-local-only", email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
 check("admin bootstrap (or exists)", boot.status === 201 || boot.data.error === "admin_exists", JSON.stringify(boot.data));
 const adminLogin = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });
@@ -52,7 +52,7 @@ check("create booking", Boolean(booking.data.booking?.reference), JSON.stringify
 const pack = await call("POST", "/api/billing/pack", { packs: 1 }, client);
 check("credit pack invoice", pack.data.invoice?.total === 19, JSON.stringify(pack.data).slice(0, 200));
 const ai = await call("POST", "/api/ai/test-reply", { message: "What is your price?" }, client);
-check("ai test reply", Boolean(ai.data.reply?.text), JSON.stringify(ai.data).slice(0, 200));
+check("ai test reply cloudflare", Boolean(ai.data.reply?.text) && ai.data.decision === "cloudflare" && ai.data.reply.provider === "cloudflare", JSON.stringify(ai.data).slice(0, 200));
 // website chat widget
 const setup = await call("GET", "/api/setup", null, client);
 const wkey = setup.data.widget.key;
@@ -63,7 +63,7 @@ check("widget start", Boolean(start.data.token));
 const chat = await call("POST", `/api/chat/${wkey}/messages`, { text: "Hello, I want to book" }, null, { "x-chat-token": start.data.token });
 check("widget reply", Boolean(chat.data.reply?.text), JSON.stringify(chat.data).slice(0, 200));
 // meta webhook verify + signed post (no channel connected: saved 0, still 200)
-const verify = await fetch(BASE + "/webhooks/meta?hub.mode=subscribe&hub.verify_token=test-verify-local&hub.challenge=CH123");
+const verify = await fetch(BASE + "/webhooks/meta?hub.mode=subscribe&hub.verify_token=test-verify-token&hub.challenge=CH123");
 check("meta webhook verify", (await verify.text()) === "CH123");
 const payload = JSON.stringify({ object: "page", entry: [{ id: "123", messaging: [{ sender: { id: "u1" }, message: { mid: "m1", text: "hi" } }] }] });
 const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("test-meta-secret-local"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -75,7 +75,7 @@ check("meta webhook signed post", hook.status === 200 && hookData.received === 1
 // isolation: client cannot read admin
 const denied = await call("GET", "/api/admin/dashboard", null, client);
 check("client blocked from admin", denied.status === 403, String(denied.status));
-const home = await call("GET", "/api/client/home", null, client);
+const homeT0 = Date.now(); const home = await call("GET", "/api/client/home", null, client); console.log(`client home ms: ${Date.now() - homeT0}`);
 check("home bundle one request", Boolean(home.data.me && home.data.dashboard && home.data.pending && home.data.setup && home.data.inbox), JSON.stringify(Object.keys(home.data)));
 // timing
 const t0 = Date.now(); await call("GET", "/api/health"); const t1 = Date.now();

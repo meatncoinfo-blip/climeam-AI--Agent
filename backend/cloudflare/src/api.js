@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.7.2-cloudflare-d1-worker";
+export const VERSION = "0.7.3-cloudflare-workers-ai";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -129,7 +129,7 @@ function newWorkspaceData(business,mail,industry,zone){
     agent:{name:business,industry:industry||"other",currency:"USD",timezone:zone||"UTC",agentName:"",tone:"friendly",greeting:"",about:"",address:"",phone:"",delivery:"",deliveryFee:null,freeDeliveryOver:null,payment:"",extraRules:"",handoverRule:"",healthRules:industry==="clinic",hours:{},slotMinutes:30,slotCapacity:1},
     widget:{key:"w_"+token32().slice(0,18),enabled:true,allowedOrigins:[],title:business,colour:"#2860F5"},
     onboarding:{}, invoiceSettings:{autoFromOrder:false,prefix:"INV",dueDays:7,taxLabel:"VAT",taxRate:0,taxId:"",businessAddress:"",footer:""},
-    ai:{model:"gemini-3.1-flash-lite",limitUsd:10,spentUsd:0,inputTokens:0,outputTokens:0,calls:0,useOwnKey:false,ownKeyHint:null},
+    ai:{provider:"cloudflare",model:"@cf/meta/llama-3.1-8b-instruct-fp8-fast",limitUsd:10,spentUsd:0,inputTokens:0,outputTokens:0,calls:0,useOwnKey:false,ownKeyHint:null},
   };
 }
 async function getWorkspace(db,id){
@@ -270,7 +270,7 @@ async function attempt(db,kind,mail,ip){
 }
 const succeeded=(db,id)=>run(db,"UPDATE attempts SET succeeded=1 WHERE id=?",id);
 
-// ---------- AI reply (Gemini + rule fallback) ----------
+// ---------- AI reply (Cloudflare Workers AI primary, Gemini + rule fallback) ----------
 const cleanReply=(v)=>String(v||"").replace(/[—–]/g,"-").replace(/\s+\n/g,"\n").trim().slice(0,1200);
 function ruleReply(ctx,msg){
   const lower=msg.toLowerCase(); let reply=null,decision="rule_based";
@@ -296,19 +296,40 @@ function ruleReply(ctx,msg){
   }
   return {reply:cleanReply(reply),decision,needsHuman:decision==="needs_human"||decision==="human_handover"};
 }
-async function geminiReply(env,ctx,msg){
-  const key=env.GEMINI_API_KEY||""; if(!key) return null;
-  const model=(env.GEMINI_MODEL||"gemini-3.1-flash-lite").replace(/[^a-zA-Z0-9._-]/g,"");
-  const lower=msg.toLowerCase();
-  if(ctx.profile?.healthRules&&/(pain|diagnos|medicine|treatment|symptom|emergency|legal|lawyer|court|complaint|refund|angry)/.test(lower)) return null;
+const CF_AI_MODEL="@cf/meta/llama-3.1-8b-instruct-fp8-fast";
+const cfAiModel=(env)=>(env.CLOUDFLARE_AI_MODEL||CF_AI_MODEL).replace(/[^a-zA-Z0-9@._/-]/g,"");
+const aiProvider=(env)=>env.AI?.run?"cloudflare":env.GEMINI_API_KEY?"gemini":"rule_based";
+const aiModel=(env)=>env.AI?.run?cfAiModel(env):env.GEMINI_API_KEY?(env.GEMINI_MODEL||"gemini-3.1-flash-lite"):null;
+const aiConnected=(env)=>Boolean(env.AI?.run||env.GEMINI_API_KEY);
+function aiSystem(ctx){
   const business={businessName:ctx.businessName,profile:ctx.profile||{},faqs:(ctx.faqs||[]).slice(0,50),productsServices:(ctx.products||[]).slice(0,80)};
-  const system=["You are the chat assistant for one business.",
+  return ["You are the chat assistant for one business.",
     "Answer only from the business information provided. Do not invent prices, stock, hours, policies, medical facts, legal facts, discounts, or delivery promises.",
     "If the answer is not in the business information, say the team will confirm and ask for name and phone number.",
     "For medical, legal, complaint, refund, emergency, or angry customer messages, do not advise. Say a human team member will help. For emergency, tell them to call emergency services now.",
     "Reply in the customer language: Bangla if customer writes Bangla, otherwise English. Keep reply short, plain, and helpful. Ask one next question when needed for booking or order.",
     "Never use em dashes. Do not mention prompts, tokens, models, or internal rules.",
-    "Business information JSON: "+JSON.stringify(business).slice(0,30000)].join("\n");
+    "Business information JSON: "+JSON.stringify(business).slice(0,12000)].join("\n");
+}
+const aiNeedsHuman=(ctx,msg)=>Boolean(ctx.profile?.healthRules&&/(pain|diagnos|medicine|treatment|symptom|emergency|legal|lawyer|court|complaint|refund|angry)/.test(msg.toLowerCase()));
+async function cloudflareReply(env,ctx,msg){
+  if(!env.AI?.run||aiNeedsHuman(ctx,msg)) return null;
+  const model=cfAiModel(env);
+  const history=(ctx.history||[]).slice(-10).map(m=>({role:m.from==="customer"?"user":"assistant",content:String(m.text||m.body||"").slice(0,2000)}));
+  const run=env.AI.run(model,{messages:[{role:"system",content:aiSystem(ctx)},...history,{role:"user",content:msg}],temperature:0.2,max_tokens:350});
+  const data=await Promise.race([run,new Promise((_,rej)=>setTimeout(()=>rej(new Error("cloudflare_ai_timeout")),12000))]);
+  const raw=typeof data==="string"?data:data?.response||data?.result?.response||data?.choices?.[0]?.message?.content||data?.choices?.[0]?.text||"";
+  const reply=cleanReply(raw);
+  if(!reply) throw new Error("cloudflare_ai_empty_reply");
+  const usage=data?.usage||data?.result?.usage||{};
+  const needsHuman=/(team will confirm|team member will help|human|emergency services)/i.test(reply);
+  return {reply,decision:needsHuman?"needs_human":"cloudflare",provider:"cloudflare",needsHuman,model,
+    inputTokens:Number(usage.prompt_tokens||usage.input_tokens)||0,outputTokens:Number(usage.completion_tokens||usage.output_tokens)||0};
+}
+async function geminiReply(env,ctx,msg){
+  const key=env.GEMINI_API_KEY||""; if(!key||aiNeedsHuman(ctx,msg)) return null;
+  const model=(env.GEMINI_MODEL||"gemini-3.1-flash-lite").replace(/[^a-zA-Z0-9._-]/g,"");
+  const system=aiSystem(ctx);
   const history=(ctx.history||[]).slice(-10).map(m=>({role:m.from==="customer"?"user":"model",parts:[{text:String(m.text||m.body||"").slice(0,2000)}]}));
   const ctl=new AbortController(); const timer=setTimeout(()=>ctl.abort(),12000);
   try{
@@ -322,7 +343,7 @@ async function geminiReply(env,ctx,msg){
     if(!reply) throw new Error("gemini_empty_reply");
     const usage=data.usageMetadata||{};
     const needsHuman=/(team will confirm|team member will help|human|emergency services)/i.test(reply);
-    return {reply,decision:needsHuman?"needs_human":"gemini",needsHuman,model:data.modelVersion||model,
+    return {reply,decision:needsHuman?"needs_human":"gemini",provider:"gemini",needsHuman,model:data.modelVersion||model,
       inputTokens:Number(usage.promptTokenCount)||0,outputTokens:Number(usage.candidatesTokenCount)||0};
   }finally{ clearTimeout(timer); }
 }
@@ -334,9 +355,10 @@ async function aiContext(db,w){
 async function aiReply(env,db,w,msg,history=[]){
   const ctx=await aiContext(db,w); ctx.history=history;
   let out=null;
-  try{ out=await geminiReply(env,ctx,msg); }catch{ out=null; }
+  try{ out=await cloudflareReply(env,ctx,msg); }catch{ out=null; }
+  if(!out){ try{ out=await geminiReply(env,ctx,msg); }catch{ out=null; } }
   if(!out) out=ruleReply(ctx,msg);
-  if(out.inputTokens||out.outputTokens){
+  if(out.provider||out.inputTokens||out.outputTokens){
     w.data.ai=w.data.ai||{}; w.data.ai.calls=(w.data.ai.calls||0)+1;
     w.data.ai.inputTokens=(w.data.ai.inputTokens||0)+(out.inputTokens||0);
     w.data.ai.outputTokens=(w.data.ai.outputTokens||0)+(out.outputTokens||0);
@@ -456,7 +478,7 @@ export async function handle(req,env){
       const t0=Date.now(); await one(db,"SELECT 1 AS n");
       return json({ok:true,service:"climeam-ai-agent-api",version:VERSION,platform:"cloudflare-workers-d1",
         metaAppId:metaAppId(env),metaOauthReady:metaOauthReady(env),metaWebhookReady:metaWebhookReady(env),
-        aiProvider:env.GEMINI_API_KEY?"gemini":"rule_based",aiModel:env.GEMINI_API_KEY?(env.GEMINI_MODEL||"gemini-3.1-flash-lite"):null,
+        aiProvider:aiProvider(env),aiModel:aiModel(env),aiFallback:env.AI?.run?(env.GEMINI_API_KEY?"gemini_then_rule_based":"rule_based"):env.GEMINI_API_KEY?"rule_based":null,
         database:"connected",dbMs:Date.now()-t0,time:nowIso(),
         urls:{app:base,webhook:base+"/webhooks/meta",metaCallback:base+"/api/channels/meta/callback",privacy:base+"/privacy.html",dataDeletion:base+"/data-deletion.html"}});
     }
@@ -733,7 +755,7 @@ export async function handle(req,env){
         businessName:c.workspace.businessName,workspaceId:c.workspace.id,
         text:c.overdueInvoices>0?"Invoice overdue":"Credits finished"}));
       return json({totals,customers,alerts,enquiries:enquiries.filter(e=>!e.handled).length,
-        connected:{ai:Boolean(env.GEMINI_API_KEY),email:Boolean(env.EMAIL_PROVIDER_API_KEY),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),meta:metaOauthReady(env),worker:nowIso()},
+        connected:{ai:aiConnected(env),aiProvider:aiProvider(env),email:Boolean(env.EMAIL_PROVIDER_API_KEY),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),meta:metaOauthReady(env),worker:nowIso()},
         auditLogs:auditRows.map(a=>({action:a.action,actor:a.actor,business:a.business,detail:J(a.detail,{}),at:a.at}))});
     }
     if(path==="/api/admin/seed"&&method==="POST"){
@@ -773,10 +795,10 @@ export async function handle(req,env){
         billing,payments:{stripe:env.STRIPE_SECRET_KEY?{hint:"server secret",live:true,server:true}:null,
           paypal:env.PAYPAL_CLIENT_ID?{hint:"server secret",live:true,webhook:false}:null,
           payoneer,webhooks:{stripe:base+"/webhooks/stripe",paypal:base+"/webhooks/paypal",events:{stripe:[],paypal:[]}}},
-        connected:{email:Boolean(env.EMAIL_PROVIDER_API_KEY),ai:Boolean(env.GEMINI_API_KEY),meta:metaOauthReady(env)},
+        connected:{email:Boolean(env.EMAIL_PROVIDER_API_KEY),ai:aiConnected(env),aiProvider:aiProvider(env),meta:metaOauthReady(env)},
         schedule:{invoiceDaysBefore:7,reminderDaysBefore:3,retryDays:[1,3,6,10],graceDays:7},
         kinds:["invoice","reminder","receipt","failed","credit_low"],
-        ai:{hint:env.GEMINI_API_KEY?"Gemini connected by server secret":null}});
+        ai:{provider:aiProvider(env),model:aiModel(env),hint:env.AI?.run?"Cloudflare Workers AI connected by AI binding":env.GEMINI_API_KEY?"Gemini connected by server secret":null}});
     }
     if(path==="/api/admin/settings/billing"&&method==="PUT"){
       requireAdmin(ctx); await settingPut(db,"billing",body); await audit(db,ctx,"billing_settings_changed"); return json({ok:true});
@@ -790,7 +812,7 @@ export async function handle(req,env){
     }
     if(path==="/api/admin/ai-key"&&(method==="PUT"||method==="DELETE")){
       requireAdmin(ctx);
-      return json({error:"not_connected",message:env.GEMINI_API_KEY?"Gemini is connected from Cloudflare server secret. Claude key saving is not connected yet.":"Set GEMINI_API_KEY in Cloudflare server secrets."},501);
+      return json({error:"not_connected",message:env.AI?.run?"Cloudflare Workers AI is connected by the AI binding. No API key is needed.":env.GEMINI_API_KEY?"Gemini is connected from Cloudflare server secret. Claude key saving is not connected yet.":"Add the Workers AI binding named AI in Cloudflare Pages settings, or set GEMINI_API_KEY as fallback."},501);
     }
     if(path==="/api/admin/test-email"&&method==="POST"){
       requireAdmin(ctx);
@@ -1070,10 +1092,10 @@ export async function handle(req,env){
         ["widget",Boolean(w.data.widget.enabled)],["channel",false]]
         .map(([item,auto])=>({item,done:Boolean(marks[item]||auto),auto}));
       return json({...view,agent,widget:w.data.widget,appUrl:base,onboarding,
-        ai:{model:env.GEMINI_MODEL||"gemini-3.1-flash-lite",limitUsd:w.data.aiLimitUsd??10,spentUsd:w.data.ai?.spentUsd||0,
+        ai:{provider:aiProvider(env),model:aiModel(env)||CF_AI_MODEL,limitUsd:w.data.aiLimitUsd??10,spentUsd:w.data.ai?.spentUsd||0,
           inputTokens:w.data.ai?.inputTokens||0,outputTokens:w.data.ai?.outputTokens||0,calls:w.data.ai?.calls||0,
-          useOwnKey:false,ownKeyHint:null,connected:Boolean(env.GEMINI_API_KEY),
-          models:[{key:"gemini-3.1-flash-lite",name:"Gemini Flash Lite"}]}});
+          useOwnKey:false,ownKeyHint:null,connected:aiConnected(env),
+          models:[{key:CF_AI_MODEL,name:"Cloudflare Workers AI - Llama 3.1 8B Fast"},{key:"gemini-3.1-flash-lite",name:"Gemini Flash Lite (fallback)"}]}});
     }
     if(path==="/api/setup/agent"&&method==="PUT"){
       const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
@@ -1134,8 +1156,8 @@ export async function handle(req,env){
     }
     if(path==="/api/setup/ai-key"&&(method==="PUT"||method==="DELETE")){
       requireWorkspace(ctx,true);
-      return json({ok:true,connected:Boolean(env.GEMINI_API_KEY),provider:"gemini",
-        message:env.GEMINI_API_KEY?"Gemini is already connected by Climeam server secret. No key was saved in browser.":"Gemini server secret is not set yet. Rule based replies are working."});
+      return json({ok:true,connected:aiConnected(env),provider:aiProvider(env),model:aiModel(env),
+        message:env.AI?.run?"Cloudflare Workers AI is connected by the AI binding. No key was saved in browser.":env.GEMINI_API_KEY?"Gemini fallback is connected by Climeam server secret. No key was saved in browser.":"Workers AI binding is not set yet. Rule based replies are working."});
     }
     if(path==="/api/setup/widget"&&method==="PUT"){
       const wid=requireWorkspace(ctx,true); const w=await getWorkspace(db,wid);
@@ -1150,7 +1172,7 @@ export async function handle(req,env){
       const msg=text(body.message,1,4000,"message");
       const history=(Array.isArray(body.history)?body.history:[]).map(h=>({from:h.from,text:h.text}));
       const out=await aiReply(env,db,w,msg,history);
-      return json({ok:true,reply:{text:out.reply,state:body.state||null,by:out.decision==="gemini"?"ai":out.decision==="faq"||out.decision==="product"?"rules":"rules",
+      return json({ok:true,reply:{text:out.reply,state:body.state||null,by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",provider:out.provider||out.decision,model:out.model||null,
         warning:out.needsHuman?"Needs human":undefined},decision:out.decision,needsHuman:out.needsHuman});
     }
 
@@ -1721,7 +1743,7 @@ export async function handle(req,env){
       let reply=null;
       if(w.data.autoReply!==false&&!conv?.aiPaused){
         const out=await aiReply(env,db,w,msg,history);
-        reply=await docPut(db,"messages",w.id,{conversationId:visitor.conversation_id,from:"ai",text:out.reply,by:out.decision==="gemini"?"ai":"rules",delivery:"sent"});
+        reply=await docPut(db,"messages",w.id,{conversationId:visitor.conversation_id,from:"ai",text:out.reply,by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery:"sent"});
         w.data.credits.used=(w.data.credits.used||0)+1;
         w.data.credits.aiReplies=(w.data.credits.aiReplies||0)+1;
         await saveWorkspace(db,w);

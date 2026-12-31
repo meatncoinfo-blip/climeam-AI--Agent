@@ -170,11 +170,10 @@
   // Fair counting rule: 1 counted conversation = same customer, same channel, within 24 hours, up to 10 AI replies.
   const CONVERSATION_RULE = { windowHours: 24, aiRepliesPerCountedConversation: 10 };
   function countedConversations(aiReplies) { return Math.max(1, Math.ceil((aiReplies || 0) / CONVERSATION_RULE.aiRepliesPerCountedConversation)); }
-  // USD per 1 million tokens. Checked 29 December 2026. Check again before you sell: https://platform.claude.com/docs/en/about-claude/pricing
+  // Cloudflare Workers AI USD per 1 million tokens, checked 31 December 2026. Free allocation: 10,000 Neurons/day.
   const AI_MODELS = {
-    'claude-haiku-5-5': { name: 'Fast (Claude Haiku 5.5)', input: 0.1, cached: 0.01, output: 0.5 },
-    'claude-sonnet-5-6': { name: 'Balanced (Claude Sonnet 5.6)', input: 2, cached: 0.1, output: 10 },
-    'claude-opus-5-6': { name: 'Strongest (Claude Opus 5.6)', input: 4, cached: 0.2, output: 20 }
+    '@cf/meta/llama-3.1-8b-instruct-fp8-fast': { name: 'Cloudflare Workers AI - Llama 3.1 8B Fast', input: 0.045, cached: 0, output: 0.384 },
+    'gemini-3.1-flash-lite': { name: 'Gemini Flash Lite (fallback)', input: 0, cached: 0, output: 0 }
   };
   return { PLANS, SERVICE_KEYS, ADMIN_SERVICES, PLANNED_SERVICES, TRIAL_SERVICES, TRIAL_DAYS, CREDIT_PACK, CRM_LEVELS, CONVERSATION_RULE, AI_MODELS, countedConversations };
 });
@@ -775,7 +774,7 @@
     var s = JSON.parse(JSON.stringify(IND[key])), now = Date.now(), shop = s.products.some(function (p) { return p.kind === 'product'; }), books = key !== 'ecommerce';
     n = 0;
     db = { industry: key, next: { booking: 1000, order: 1000, invoice: 1000, bill: 2040 }, plan: key === 'ecommerce' || key === 'clinic' ? 'pro' : 'growth', status: 'active', autoReply: true, overrides: { website_chat: true, erp_sync: true }, extra: 0,
-      agent: { name: s.name, industry: s.industry, currency: s.currency, timezone: s.timezone, agentName: 'Mia', tone: 'friendly', greeting: s.greeting, about: '', address: s.address, phone: s.phone, delivery: s.delivery, deliveryFee: s.deliveryFee || 0, freeDeliveryOver: s.freeDeliveryOver || null, payment: s.payment, extraRules: '', handoverRule: 'complaints', healthRules: Boolean(s.healthRules), hours: s.hours, slotMinutes: s.slotMinutes, slotCapacity: s.slotCapacity, model: 'claude-haiku-5-5', monthlyLimitUsd: 5, useOwnKey: false,
+      agent: { name: s.name, industry: s.industry, currency: s.currency, timezone: s.timezone, agentName: 'Mia', tone: 'friendly', greeting: s.greeting, about: '', address: s.address, phone: s.phone, delivery: s.delivery, deliveryFee: s.deliveryFee || 0, freeDeliveryOver: s.freeDeliveryOver || null, payment: s.payment, extraRules: '', handoverRule: 'complaints', healthRules: Boolean(s.healthRules), hours: s.hours, slotMinutes: s.slotMinutes, slotCapacity: s.slotCapacity, model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', monthlyLimitUsd: 5, useOwnKey: false,
         products: s.products.map(function (p) { return Object.assign({ id: id(), active: true, description: '', unit: null, durationMinutes: null }, p); }), faqs: s.faqs.map(function (f) { return Object.assign({ id: id() }, f); }) },
       widget: { key: 'cw_demo_sample_key', enabled: true, allowedOrigins: [], title: 'Chat with ' + s.name, colour: '#2860F5' }, marks: { logo: true }, contacts: [], chats: [], bookings: [], orders: [], invoices: [], tasks: [], audit: [], quick: [], templates: [], flows: [], campaigns: [], support: [], automations: { new_lead_task: true }, erp: [], erpLog: {},
       invoiceSettings: { prefix: 'INV', autoFromOrder: true, taxLabel: 'VAT', taxRate: 0, dueDays: 7, businessAddress: s.address, taxId: '', footer: 'Thank you for your business.' },
