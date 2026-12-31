@@ -20,12 +20,31 @@ if (/^export\s/m.test(api)) throw new Error("api.js gained a named export; strip
 const wrapper = `
 
 // ---------- Pages advanced-mode entry (_worker.js) ----------
-// _routes.json sends only /api/* and /webhooks/* here; everything else is a
-// static asset. The ASSETS fallback keeps the site working if routes widen.
+// _routes.json sends /api/*, /webhooks/*, /admin* and /login here; everything
+// else is a static asset. /admin MUST be served by the worker: a _redirects
+// rewrite /admin -> /admin.html loops forever because Pages clean URLs
+// 308-redirect /admin.html back to /admin (live v0.7.5 bug: /admin 308 -> /admin).
+// So fetch the SPA shell asset ("/") and return it at /admin with 200, no
+// redirect. The frontend reads pathname /admin and opens the admin sign-in.
 export default {
   async fetch(request, env, ctx) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
     if (path === "/api" || path.startsWith("/api/") || path === "/webhooks" || path.startsWith("/webhooks/") || path === "/health") {
+      return handle(request, env);
+    }
+    if (path === "/admin" || path.startsWith("/admin/") || path === "/admin.html" || path === "/login") {
+      if (env.ASSETS) {
+        let shell = await env.ASSETS.fetch(new Request(url.origin + "/", { method: "GET", headers: request.headers }));
+        if (shell.status >= 300 && shell.status < 400 && shell.headers.get("location")) {
+          shell = await env.ASSETS.fetch(new Request(new URL(shell.headers.get("location"), url.origin), { method: "GET", headers: request.headers }));
+        }
+        const headers = new Headers(shell.headers);
+        headers.delete("location");
+        headers.set("content-type", "text/html; charset=utf-8");
+        headers.set("cache-control", "no-cache");
+        return new Response(request.method === "HEAD" ? null : shell.body, { status: 200, headers });
+      }
       return handle(request, env);
     }
     if (env.ASSETS) return env.ASSETS.fetch(request);

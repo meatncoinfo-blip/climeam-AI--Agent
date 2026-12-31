@@ -1,4 +1,4 @@
-# Climeam v0.7.5 Cloudflare deploy guide (parent browser steps)
+# Climeam v0.7.6 Cloudflare deploy guide (parent browser steps)
 
 Architecture: Cloudflare Pages frontend + _worker.js advanced-mode API (Workers runtime).
 IMPORTANT: dashboard ZIP upload does NOT compile a functions/ directory (uploaded
@@ -39,9 +39,9 @@ Settings -> Variables and Secrets (Production):
 
 ## 3. Upload frontend ZIP
 Pages -> climeam-ai-agent -> Create deployment / Upload assets ->
-climeam-ai-agent-cloudflare-pages-0.7.5.zip (root _worker.js + _routes.json, no functions/)
+climeam-ai-agent-cloudflare-pages-0.7.6.zip (root _worker.js + _routes.json, no functions/)
 Verify: https://climeamai.meatnco.com/api/health
-Expect: JSON (not HTML), ok true, version 0.7.5-cloudflare-admin-routes, database connected,
+Expect: JSON (not HTML), ok true, version 0.7.6-cloudflare-admin-fix, database connected,
 metaOauthReady true, metaWebhookReady true, aiProvider cloudflare,
 aiModel @cf/meta/llama-3.1-8b-instruct-fp8-fast. If aiProvider is rule_based,
 the AI binding is missing: add Workers AI binding named AI, then redeploy.
@@ -92,4 +92,4 @@ Keep the old Supabase redirect/webhook entries until Meta test passes, then remo
 ## 7. After live test
 - Delete ADMIN_SETUP_TOKEN if still present.
 - Supabase project can stay paused/off later; do not delete without user approval.
-- GitHub release v0.7.5 must match the deployed ZIP.
+- GitHub release v0.7.6 must match the deployed ZIP.

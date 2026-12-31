@@ -1,1 +1,1 @@
-{"version":1,"include":["/api/*","/webhooks/*"],"exclude":[]}
+{"version":1,"include":["/api/*","/webhooks/*","/admin","/admin/*","/admin.html","/login"],"exclude":[]}

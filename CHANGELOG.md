@@ -1,3 +1,8 @@
+## 0.7.6 - Fix /admin redirect loop
+
+- Root cause: `_redirects` rewrite `/admin -> /admin.html` looped with Pages clean URLs (`/admin.html` 308 -> `/admin`); live `/admin` returned 308 to itself.
+- Removed `frontend/_redirects`. `_routes.json` now sends `/admin`, `/admin/*`, `/admin.html`, `/login` to the worker, which serves the SPA shell at `/admin` with 200 and no redirect.
+
 ## 0.7.5 - Fix admin page does not exist
 - Clear admin routes: /admin, /admin.html, #/admin, #/login, #/company redirect to admin.
 - Admin first-time create form on /admin for saad@climeam.com (setup token), auto sign-in + seed.
