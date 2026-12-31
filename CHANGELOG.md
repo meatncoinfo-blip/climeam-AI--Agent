@@ -1,3 +1,12 @@
+## 0.7.8 - Trendy clear client and admin dashboards
+- Client home first screen: live/action status hero, plan and credits tags, big KPI cards for inbox, credits, orders and bookings, quick action tiles, guided setup with next step highlighted.
+- Admin overview first screen: business health hero, AI/Meta/email/payment/worker health chips, big KPI cards for customers, revenue, profit and alerts, quick action tiles.
+- Light theme, large icons, mobile-first tap cards, reduced-motion support. No extra API calls; same fast home bundle.
+- Includes v0.7.7 token-free first admin and admin session fix.
+- Meat & Co. sample connected workspace seeded once: website chat connected, 4 sample products, 3 FAQs, sample customer/chat/order clearly marked sample. Meta channels are not faked as connected.
+- Channels page now starts with clear 3-step Meta connect flow: Connect, select own account, Allow.
+- Speed kept: one-request home bundle, bundled JS/CSS gzip about 115KB + 19KB, immutable asset cache.
+
 ## 0.7.7 - No setup token for first admin, fix admin session/dashboard stuck
 
 - First admin creation needs no setup token (owner deleted it). Safety: only saad@climeam.com, only while zero company admins exist, rate limited, one conditional atomic claim. After an admin exists bootstrap stays closed (409); no unauthenticated password reset.

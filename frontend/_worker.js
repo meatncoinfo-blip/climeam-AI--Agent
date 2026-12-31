@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.7.7-cloudflare-admin-session-fix";
+const VERSION = "0.7.8-cloudflare-trendy-dashboards";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -568,11 +568,31 @@ async function handle(req,env){
     async function seedWorkspaces(ctx){
       const existing=await all(db,"SELECT id,business_name FROM workspaces");
       const made=[];
-      if(!existing.some(w=>w.business_name==="Meat & Co.")){
+      let meatRow=existing.find(w=>w.business_name==="Meat & Co.");
+      if(!meatRow){
         const w=await createWorkspace(db,{business:"Meat & Co.",mail:"meatnco.info@gmail.com",industry:"ecommerce",zone:"Asia/Dhaka",creditsLimit:300,creditDays:30,trialDays:14});
-        w.data.currency="BDT"; w.data.agent.about="Online halal meat and fish shop in Uttara, Dhaka. Delivery only, no physical store yet.";
-        w.data.agent.delivery="Regular delivery 1 day, special items 3 days. Dhaka delivery.";
-        w.data.billingProfile.companyName="Meat & Co."; await saveWorkspace(db,w); made.push("Meat & Co.");
+        meatRow={id:w.id,business_name:w.business_name}; made.push("Meat & Co.");
+      }
+      const meat=await getWorkspace(db,meatRow.id);
+      if(meat&&!meat.data.sampleSeeded){
+        meat.data.currency="BDT"; meat.data.sample=true; meat.data.sampleSeeded=true;
+        meat.data.agent={...meat.data.agent,name:"Meat & Co.",currency:"BDT",timezone:"Asia/Dhaka",greeting:"Hello, welcome to Meat & Co. What would you like to order today?",about:"Online halal meat and fish shop in Uttara, Dhaka. Delivery only, no physical store yet.",delivery:"Regular delivery 1 day, special items 3 days. Dhaka delivery.",payment:"Cash on delivery and online payment where available."};
+        meat.data.widget={...meat.data.widget,enabled:true,title:"Meat & Co.",colour:"#2860F5"};
+        meat.data.billingProfile={...meat.data.billingProfile,companyName:"Meat & Co.",billingEmail:"meatnco.info@gmail.com"};
+        meat.data.onboarding={...(meat.data.onboarding||{}),business:true,products:true,faqs:true,widget:true};
+        await saveWorkspace(db,meat);
+        const wid=meat.id;
+        for(const p of [{name:"Shonali Chicken",price:680,unit:"kg",description:"Whole skin-off, 600-800g per piece. Sample catalogue item."},{name:"Beef Bone-In",price:null,unit:"kg",description:"Sample catalogue item. Confirm current price before ordering."},{name:"Mutton Leg",price:null,unit:"kg",description:"Sample catalogue item. Confirm current price before ordering."},{name:"Hilsha Fish",price:null,unit:"piece",description:"Sample catalogue item. Confirm size and current price before ordering."}])
+          await docPut(db,"products",wid,{...p,kind:"product",active:true,sample:true});
+        for(const f of [{q:"Where do you deliver?",a:"We deliver in Dhaka. Regular delivery is 1 day and special items can take 3 days."},{q:"Do you have a physical store?",a:"No physical store yet. Meat & Co. is online and delivery only."},{q:"How can I order?",a:"Tell me the item and quantity. I will confirm availability, price and delivery time."}])
+          await docPut(db,"faqs",wid,{...f,sample:true});
+        await docPut(db,"channels",wid,{type:"website",externalId:"meatnco.com",displayName:"Meat & Co. website chat (sample)",status:"connected",sample:true});
+        const contact=await docPut(db,"contacts",wid,{name:"Sample customer",phone:"",email:"",channel:"Website",stage:"ordered",tags:["sample"],notes:[],sample:true});
+        const conv=await docPut(db,"conversations",wid,{contactId:contact.id,name:"Sample customer",channel:"Website",status:"open",unread:0,aiPaused:false,lastMessage:"Do you deliver in Uttara?",lastFrom:"ai",lastMessageAt:nowIso(),sample:true});
+        await docPut(db,"messages",wid,{conversationId:conv.id,from:"customer",text:"Do you deliver in Uttara?",delivery:"sent",sample:true});
+        await docPut(db,"messages",wid,{conversationId:conv.id,from:"ai",by:"cloudflare",text:"Yes, we deliver in Uttara, Dhaka. Regular delivery is 1 day. What would you like to order?",delivery:"sent",sample:true});
+        await docPut(db,"orders",wid,{reference:"SAMPLE-1001",contactId:contact.id,name:"Sample customer",phone:"",items:[{name:"Shonali Chicken",quantity:1,unitPrice:680}],summary:"1 x Shonali Chicken",total:680,currency:"BDT",paymentMethod:"Cash on delivery",paymentStatus:"unpaid",status:"pending",sample:true});
+        made.push("Meat & Co. sample data");
       }
       if(!existing.some(w=>w.business_name==="Pilot Test Clinic")){
         await createWorkspace(db,{business:"Pilot Test Clinic",mail:"clinic@example.com",industry:"clinic",zone:"Australia/Sydney"});
