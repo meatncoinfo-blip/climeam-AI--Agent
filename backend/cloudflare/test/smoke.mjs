@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.3-cloudflare-instagram-scope-fix" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.4-cloudflare-flb-config-instagram" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -122,7 +122,9 @@ const syncIg = await call("POST", "/api/channels/meta/sync-instagram", {}, clien
 check("sync instagram needs facebook first", syncIg.status===409 && syncIg.data.error==="facebook_not_connected", syncIg.status+" "+JSON.stringify(syncIg.data));
 const selPage = await call("POST", "/api/channels/meta/select-page", {pageId:"1"}, client);
 check("select page needs pending", selPage.status===409 && selPage.data.error==="no_pending_pages", selPage.status+" "+JSON.stringify(selPage.data));
-check("instagram scopes valid no invalid scope", ["pages_manage_metadata","pages_read_engagement","pages_messaging","instagram_basic"].every(x=>channels.data.server.metaScopes.instagram.includes(x)) && !channels.data.server.metaScopes.instagram.includes("instagram_manage_messages") && !channels.data.server.metaScopes.instagram.includes("instagram_business") && channels.data.server.metaScopes.facebook===channels.data.server.metaScopes.instagram, JSON.stringify(channels.data.server.metaScopes));
+check("instagram messaging scope enabled", ["pages_manage_metadata","pages_read_engagement","pages_messaging","instagram_basic","instagram_manage_messages"].every(x=>channels.data.server.metaScopes.instagram.includes(x)) && !channels.data.server.metaScopes.instagram.includes("instagram_business") && channels.data.server.instagramMessagingScope==="requested", JSON.stringify(channels.data.server.metaScopes));
+check("FLB config id + 60d token", channels.data.server.metaConfigId==="1736035434978896" && channels.data.server.metaTokenExpiryDays===60, JSON.stringify(channels.data.server));
+check("channel token warning fields", channels.data.channels.filter(x=>x.type!=="website").every(x=>"tokenExpiresAt" in x && "tokenWarning" in x), JSON.stringify(channels.data.channels));
 const contact = await call("POST", "/api/crm/contacts", { name: "Rahim", phone: "01700000000", optIn: true }, client);
 check("create contact", contact.status === 201, JSON.stringify(contact.data));
 const order = await call("POST", "/api/orders", { name: "Rahim", phone: "01700000000", items: [{ name: "Beef", quantity: 2, unitPrice: 800 }], deliveryCharge: 60 }, client);

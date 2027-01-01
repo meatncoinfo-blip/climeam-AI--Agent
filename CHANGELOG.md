@@ -1,3 +1,9 @@
+## 0.9.4 - FLB config + Instagram messaging + token warning
+- Meta: instagram_manage_messages Ready for testing; Facebook Login for Business config 1736035434978896 (system-user, 60-day, Pages+IG, 7 permissions).
+- Facebook/Instagram connect now sends config_id + override_default_response_type (config replaces scope); META_FLB_CONFIG_ID env overrides, empty falls back to scope dialog incl. instagram_manage_messages.
+- Token expiry captured (expires_in/debug_token, else connected+60d), stored per channel; Channels shows refresh-by date and warning from 14 days before expiry / expired. Reconnect refreshes. System-user token is 60 days, not never, per config.
+- Skip fb_exchange_token for FLB system-user token.
+
 ## 0.9.3 - Instagram invalid scope fix
 - Meta dialog error: Invalid Scopes instagram_manage_messages. That permission is not added to this app in Meta dashboard yet, so removed from default Facebook Login dialog. Do not use instagram_business_manage_messages (Instagram Login only).
 - Default scopes: pages_show_list,pages_read_engagement,pages_manage_metadata,pages_messaging,instagram_basic,business_management. IG linked to Page still found via instagram_basic.
