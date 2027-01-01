@@ -1,3 +1,9 @@
+## 0.8.4 - Fix session cleared by auth timeout, dashboard render guard
+
+- Auth check timeout/network error no longer deletes a just-reset/login session; it retries once and keeps token. This was leaving dashboard loading/sign-in loop when auth/me was slow.
+- Admin/client/later panels only mark settled after screen renders; render errors fall to watchdog/error panel, never stuck loading.
+- Admin dashboard payload capped lighter (docs 600, invoices/support/emails per customer capped) for faster first load.
+
 ## 0.8.3 - Fix dashboard stuck loading after login/reset
 
 - Client route shows loading shell at once; admin/client 7s watchdog shows slow/offline + Try again/Sign in again, never stuck.

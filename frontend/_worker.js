@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.8.3-cloudflare-dashboard-timeout-fix";
+const VERSION = "0.8.4-cloudflare-session-dashboard-fix";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -913,14 +913,14 @@ async function handleInner(req,env){
       const [rows,people,docs]=await Promise.all([
         all(db,"SELECT * FROM workspaces ORDER BY created_at DESC LIMIT 500"),
         all(db,"SELECT m.workspace_id,u.id,u.full_name AS name,u.email,m.role,u.mfa_enabled_at FROM members m JOIN users u ON u.id=m.user_id"),
-        all(db,"SELECT collection,workspace_id,data FROM docs WHERE collection IN ('billing_invoices','customer_invoices','erp_connections','support','emails') ORDER BY created_at DESC LIMIT 5000"),
+        all(db,"SELECT collection,workspace_id,data FROM docs WHERE collection IN ('billing_invoices','customer_invoices','erp_connections','support','emails') ORDER BY created_at DESC LIMIT 600"),
       ]);
       const byWs={}; for(const d of docs){ const k=d.workspace_id+"|"+d.collection; (byWs[k]=byWs[k]||[]).push(J(d.data,{})); }
       const ppl={}; for(const x of people){ (ppl[x.workspace_id]=ppl[x.workspace_id]||[]).push(x); }
       return rows.map(r=>{
         const w={...r,data:J(r.data,{})}, mine=(c,n)=>(byWs[w.id+"|"+c]||[]).slice(0,n);
-        const binv=mine("billing_invoices",100),cinv=mine("customer_invoices",200),erp=mine("erp_connections",20),
-          support=mine("support",50),emails=mine("emails",50),folks=ppl[w.id]||[];
+        const binv=mine("billing_invoices",20),cinv=mine("customer_invoices",50),erp=mine("erp_connections",10),
+          support=mine("support",10),emails=mine("emails",10),folks=ppl[w.id]||[];
         const open=binv.filter(i=>i.status==="open");
         return workspaceView(w,folks.length,{
           openInvoices:open.length,openAmount:open.reduce((n,i)=>n+Number(i.total||0),0),

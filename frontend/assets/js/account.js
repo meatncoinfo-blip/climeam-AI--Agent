@@ -21,7 +21,7 @@
       A.me = d; A.online = true; if (!d.signedIn) A.clearSession(sent);
     }).catch(function () {
       if ((win.__authGen || 0) !== gen) return retry ? null : A.refresh(true);
-      A.clearSession(sent); A.online = false;
+      A.online = false; /* timeout/network must not delete a just-reset session */ if(!retry && sent) return A.refresh(true);
     }).then(function () { A.authReady = true;
       if (A.me.signedIn && A.me.preferences) { var p = A.me.preferences; win.ClimeamTheme.set({ palette: p.palette, mode: p.colorMode }); if (I.get() !== p.language) return I.set(p.language); }
     });
