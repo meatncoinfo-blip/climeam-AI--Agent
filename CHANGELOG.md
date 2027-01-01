@@ -1,3 +1,9 @@
+## 0.9.7 - Ecommerce connect: Shopify / WooCommerce / custom store
+- User panel Online store screen: store address + API key/token (encrypted server side, never shown again), Test connection (real store API call), Sync products and orders into AI catalogue + Orders (upsert, no duplicates), disconnect deletes key.
+- Shopify Admin API (read_products/read_orders token), WooCommerce REST API (consumer key/secret), custom ecommerce site GET /products + /orders JSON.
+- Live webhook per store /webhooks/ecommerce/<id> with signature check (Shopify/Woo base64 HMAC, custom sha256 hex or secret header); order/product payloads upsert. Sync log + counts + last sync/webhook in panel. SSRF guard: public https stores only.
+- No Telegram/TikTok/X in this release (later, owner direction).
+
 ## 0.9.6 - Human order flow: price -> order? -> name -> address -> phone -> total
 - Bot talks like a human in short texts (owner direction): price question gets only item + price + unit, then "Would you like to order?" in the customer language (English/Bangla/Banglish). No description dump.
 - Yes -> quantity if unknown -> name only -> delivery address only -> phone number only. One question per message, never re-asks given details, reads past messages in the chat.

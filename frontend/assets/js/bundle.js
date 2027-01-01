@@ -1465,7 +1465,7 @@
 (function (win) {
   var A = win.App, h = A.h, own = A.own, icon = A.icon, btn = A.btn, mini = A.mini, card = A.card, field = A.field, form = A.form, table = A.table, badge = A.badge, note = A.note, get = A.get, api = A.api, I = win.I18N, K = win.Climeam, P = K.plans, S = K.slots, C = K.customize, doc = document;
   var NAV = [['Work', [['home', 'Home', 'home'], ['inbox', 'Inbox', 'inbox'], ['contacts', 'Contacts', 'users'], ['bookings', 'Bookings', 'calendar', 'booking'], ['orders', 'Orders', 'bag', 'orders'], ['invoices', 'Invoices', 'receipt', 'invoices']]],
-    ['Set up', [['ai', 'AI setup', 'spark'], ['channels', 'Channels', 'chat'], ['erp', 'ERP and CRM link', 'link', 'erp_sync'], ['tools', 'Message tools', 'megaphone']]],
+    ['Set up', [['ai', 'AI setup', 'spark'], ['channels', 'Channels', 'chat'], ['ecommerce', 'Online store', 'bag', 'ecommerce_sync'], ['erp', 'ERP and CRM link', 'link', 'erp_sync'], ['tools', 'Message tools', 'megaphone']]],
     ['Account', [['billing', 'Billing and credits', 'wallet'], ['reports', 'Reports', 'chart'], ['team', 'Team', 'shield'], ['planned', 'Planned services', 'rocket'], ['support', 'Support', 'help'], ['settings', 'Settings', 'gear']]]];
   var STAGES = [['new', 'New'], ['contacted', 'Contacted'], ['booked', 'Booked'], ['ordered', 'Ordered'], ['won', 'Won'], ['lost', 'Lost']], STAGE = Object.fromEntries(STAGES);
   var TONE = { new: 'info', contacted: 'info', booked: 'good', ordered: 'good', won: 'good', lost: '', needs_human: 'bad', open: 'info', resolved: '', confirmed: 'good', rescheduled: 'info', cancelled: '', completed: 'good', no_show: 'warn', pending: 'warn', shipped: 'info', delivered: 'good', draft: '', sent: 'info', partially_paid: 'warn', paid: 'good', overdue: 'bad', refunded: '', unpaid: 'warn', void: '', trial: 'info', active: 'good', past_due: 'bad', paused: 'bad' };
@@ -1801,6 +1801,38 @@
     function connect(x) { var q = HELP[x.type], d = A.sheet(I.t('Connect {0}', x.name), [h('ol', { class: 'plain-steps' }, h('li', {}, 'Open the Meta developer page of the business and add the product.'), h('li', {}, I.t('Copy the {0}. Find it here: {1}.', q[0], q[1])), h('li', {}, 'Make a permanent access token for a system user.'), h('li', {}, 'In Meta, set this webhook address:')), A.copyBox(c.server.webhookUrl, 'Webhook address'), form([field(q[0], 'externalId', { inputmode: 'numeric' }), field('Access token', 'token', { type: 'password', autocomplete: 'off', hint: 'Encrypted on the server, never shown again.' })], 'Test and connect', function (v) { return api('PUT', '/api/channels/' + x.type, v).then(function () { d.close(); A.toast(I.t('{0} is connected.', x.name)); again(); }); })]); }
   })]; };
 
+
+  // ---------- Ecommerce store connect ----------
+  SCREENS.ecommerce = function () { return [heading('Online store'), lock('ecommerce_sync', 'Online store sync is part of Pro. Climeam can also open it for one workspace.'), A.later(get('/api/ecommerce'), function (r) {
+    var live = r.connections;
+    function edit(s, c) {
+      var d = A.sheet('Connect ' + s.name, [h('p', { class: 'hint' }, s.help),
+        form([field('Store address', 'storeUrl', { value: (c && c.storeUrl) || '', placeholder: s.key === 'shopify' ? 'yourstore.myshopify.com' : 'https://yourstore.com', inputmode: 'url' })]
+          .concat(s.secrets.map(function (x) { return field(x[1], x[0], { type: 'password', autocomplete: 'off', placeholder: c && c.keyHint ? 'Saved. Type only to replace it.' : '', hint: 'Encrypted on the server, never shown again.' }); })),
+        'Save and test', function (v) {
+          var secrets = {}; s.secrets.forEach(function (x) { if (v[x[0]]) secrets[x[0]] = v[x[0]]; });
+          return api('PUT', '/api/ecommerce/' + s.key, { storeUrl: v.storeUrl, secrets: secrets })
+            .then(function (x) { return api('POST', '/api/ecommerce/' + x.id + '/test'); })
+            .then(function (x) { d.close(); A.toast(x.message); again(); });
+        })]);
+    }
+    return [card('Connect your store in 5 minutes', 'Products and prices sync to AI setup, orders come into Orders. New orders also arrive live by webhook.', h('div', { class: 'erp-grid' },
+        r.systems.map(function (s) { var c = live.filter(function (x) { return x.system === s.key; })[0];
+          return h('button', { type: 'button', disabled: !r.allowed || !boss(), onclick: function () { edit(s, c); } }, icon('bag'), h('b', {}, s.name), h('small', {}, c ? c.status + ' - ' + c.storeUrl : 'Tap to connect')); }))),
+      live.map(function (c) { var sys = r.systems.filter(function (s) { return s.key === c.system; })[0];
+        return card(null, null, h('div', { class: 'erp-head' }, h('h2', { class: 'card-title' }, c.label), state(c.status)),
+          A.facts([['Store', c.storeUrl], ['Key', own(c.keyHint)], ['Last sync', A.when(c.lastSyncAt)], ['Last webhook', A.when(c.lastWebhookAt)],
+            ['Synced', c.counts ? (c.counts.productsAdded + c.counts.productsUpdated) + ' products, ' + (c.counts.ordersAdded + c.counts.ordersUpdated) + ' orders' : 'Not yet']]),
+          c.lastError && note('bad', own(c.lastError)),
+          h('h3', {}, 'Live order webhook'), h('p', { class: 'hint' }, 'In your store, add a webhook for order created + product updated, JSON format, this address. Use the same webhook secret you saved here.'),
+          A.copyBox(c.webhookUrl, 'Webhook address'),
+          boss() && h('div', { class: 'row' },
+            mini('Test connection', function () { return api('POST', '/api/ecommerce/' + c.id + '/test').then(function (x) { A.toast(x.message); again(); }); }, '', 'check'),
+            mini('Sync products and orders', function () { return api('POST', '/api/ecommerce/' + c.id + '/sync').then(function (x) { A.toast(x.message); again(); }); }, '', 'refresh'),
+            mini('Change', function () { edit(sys, c); }, '', 'edit'),
+            mini('Disconnect', function () { return A.ask('Disconnect and delete the key?', 'The saved key is deleted. Synced products and orders stay.', 'Disconnect').then(function (y) { return y && api('POST', '/api/ecommerce/' + c.id + '/disconnect').then(again); }); }, 'bad'))); })];
+  })]; };
+
   // ---------- ERP and CRM ----------
   var DIR = [['to_erp', 'Climeam sends to the system'], ['from_erp', 'The system sends to Climeam'], ['two_way', 'Both ways']], OBJ = { contacts: 'Contacts', leads: 'Leads', orders: 'Orders', bookings: 'Bookings', invoices: 'Invoices', products: 'Products', payments: 'Payments' };
   SCREENS.erp = function () { return [heading('ERP and CRM link'), lock('erp_sync', 'ERP and CRM sync is part of Pro. Climeam can also open it for one workspace.'), A.later(get('/api/erp'), function (r) {
@@ -1865,7 +1897,7 @@
       return T[tab]();
     })];
   };
-  SCREENS.planned = function () { return [heading('Planned services'), card(null, null, h('p', { class: 'card-sub' }, 'These services are not built yet and do not run. A request helps the Climeam team to choose the order.'), h('ul', { class: 'faq-list' }, [['Online shop sync', 'Shopify and WooCommerce orders and products. A price list can be imported from a CSV file today.'], ['Lead finder', 'New business leads from an outside data source.'], ['Own API keys', 'Keys for own programs. The custom link in "ERP and CRM link" already sends and receives records.'], ['TikTok, Telegram and email', 'More channels in the same inbox.'], ['Media gallery', 'Photos and files for quick replies.'], ['Affiliate programme', 'Rewards for bringing new customers.']].map(function (x) { return h('li', {}, h('div', {}, h('b', {}, x[0]), ' ', badge('Planned'), h('p', {}, x[1])), mini('Ask for it', function () { return api('POST', '/api/support', { subject: 'Request: ' + x[0], body: 'Please tell us when this service is ready.' }).then(function () { A.toast('Your request is saved under Support.'); }); })); })))]; };
+  SCREENS.planned = function () { return [heading('Planned services'), card(null, null, h('p', { class: 'card-sub' }, 'These services are not built yet and do not run. A request helps the Climeam team to choose the order.'), h('ul', { class: 'faq-list' }, [['Lead finder', 'New business leads from an outside data source.'], ['Own API keys', 'Keys for own programs. The custom link in "ERP and CRM link" already sends and receives records.'], ['TikTok, Telegram and email', 'More channels in the same inbox.'], ['Media gallery', 'Photos and files for quick replies.'], ['Affiliate programme', 'Rewards for bringing new customers.']].map(function (x) { return h('li', {}, h('div', {}, h('b', {}, x[0]), ' ', badge('Planned'), h('p', {}, x[1])), mini('Ask for it', function () { return api('POST', '/api/support', { subject: 'Request: ' + x[0], body: 'Please tell us when this service is ready.' }).then(function () { A.toast('Your request is saved under Support.'); }); })); })))]; };
   SCREENS.team = function () { return A.team(); };
   SCREENS.support = function () { return [heading('Support'), card('Ask Climeam', 'Questions, wallet top-ups and requests for extra services.', form([field('Subject', 'subject', { maxlength: 150 }), field('Message', 'body', { area: true, rows: 4 })], 'Send', function (v) { return api('POST', '/api/support', v).then(function () { A.toast('Sent. The Climeam team answers by email or phone.'); again(); }); })), card('My questions', null, A.later(get('/api/support'), function (r) { return r.items.length ? h('ul', { class: 'faq-list' }, r.items.map(function (t) { return h('li', {}, h('div', {}, h('b', {}, own(t.subject)), h('p', {}, own(t.body)), h('small', {}, A.when(t.createdAt))), badge(t.status === 'open' ? 'Open' : 'Answered', t.status === 'open' ? 'info' : 'good')); })) : h('p', { class: 'hint' }, 'No questions yet.'); }))]; };
   SCREENS.settings = function (sub) { return A.settings(sub); };

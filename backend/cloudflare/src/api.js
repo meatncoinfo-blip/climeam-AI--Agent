@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.9.6-cloudflare-human-order-flow";
+export const VERSION = "0.9.7-cloudflare-ecommerce-connect";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -783,6 +783,60 @@ async function hmacHex(secret,raw){
 }
 const safeEq=(a,b)=>{ a=String(a); b=String(b); if(a.length!==b.length) return false; let d=0; for(let i=0;i<a.length;i++) d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; };
 
+
+// ---------- Ecommerce (Shopify / WooCommerce / custom store) ----------
+const ECOM_SYSTEMS=[
+ {key:"shopify",name:"Shopify",secrets:[["accessToken","Admin API access token"],["webhookSecret","Webhook signing secret (optional)"]],help:"Shopify admin > Settings > Apps > Develop apps > create app, enable read_products + read_orders, install, copy Admin API access token (shpat_...)."},
+ {key:"woocommerce",name:"WooCommerce",secrets:[["consumerKey","Consumer key (ck_...)"],["consumerSecret","Consumer secret (cs_...)"],["webhookSecret","Webhook secret (optional)"]],help:"WordPress admin > WooCommerce > Settings > Advanced > REST API > Add key, Read permission."},
+ {key:"custom",name:"Other ecommerce site / Custom API",secrets:[["apiKey","API key"],["webhookSecret","Webhook secret (optional)"]],help:"Your site needs GET /products and GET /orders JSON endpoints (array, or {products:[...]} / {orders:[...]}), API key sent as Bearer + x-api-key."},
+];
+function ecomStoreUrl(raw,system,env){
+  let u; try{ u=new URL(String(raw||"").trim().match(/^https?:\/\//i)?String(raw).trim():"https://"+String(raw||"").trim()); }catch{ err(400,"invalid_input","Enter a valid store address, e.g. yourstore.myshopify.com or https://yourstore.com"); }
+  const host=u.hostname.toLowerCase();
+  const local=host==="localhost"||host.endsWith(".local")||/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.)/.test(host)||host==="::1";
+  if(local&&env.ECOMMERCE_ALLOW_LOCAL!=="1") err(400,"invalid_input","Store address must be a public website.");
+  if(u.protocol!=="https:"&&!(local&&env.ECOMMERCE_ALLOW_LOCAL==="1")) err(400,"invalid_input","Store address must start with https://");
+  if(system==="shopify"&&!local) return "https://"+host;
+  return (u.origin+u.pathname).replace(/\/+$/,"");
+}
+async function ecomFetch(env,conn,secrets,path){
+  const headers={"Accept":"application/json","User-Agent":"Climeam/0.9.7"};
+  if(conn.system==="shopify") headers["X-Shopify-Access-Token"]=secrets.accessToken||"";
+  else if(conn.system==="woocommerce") headers["Authorization"]="Basic "+b64(new TextEncoder().encode((secrets.consumerKey||"")+":"+(secrets.consumerSecret||"")));
+  else { headers["Authorization"]="Bearer "+(secrets.apiKey||""); headers["x-api-key"]=secrets.apiKey||""; }
+  let resp; try{ resp=await fetch(conn.storeUrl+path,{headers,signal:AbortSignal.timeout(12000)}); }
+  catch(e){ err(502,"store_unreachable","Could not reach the store. Check the store address. ("+String(e.message||e).slice(0,120)+")"); }
+  const data=await resp.json().catch(()=>null);
+  if(!resp.ok) err(502,"store_api_error","Store refused the connection (HTTP "+resp.status+"). Check the API key/token and permissions.");
+  return data;
+}
+const stripHtml=(x)=>String(x||"").replace(/<[^>]+>/g," ").replace(/\s+/g," ").trim().slice(0,1000);
+function ecomProduct(system,p){
+  if(system==="shopify") return {externalId:String(p.id),name:p.title,price:Number(p.variants?.[0]?.price??0),unit:"",description:stripHtml(p.body_html),active:p.status!=="draft"&&p.status!=="archived",sku:p.variants?.[0]?.sku||null,stock:p.variants?.[0]?.inventory_quantity??null};
+  if(system==="woocommerce") return {externalId:String(p.id),name:p.name,price:Number(p.price||p.regular_price||0),unit:"",description:stripHtml(p.short_description||p.description),active:p.status==="publish",sku:p.sku||null,stock:p.stock_quantity??null};
+  return {externalId:String(p.id??p.sku??p.name),name:p.name||p.title,price:Number(p.price??0),unit:p.unit||"",description:stripHtml(p.description),active:p.active!==false,sku:p.sku||null,stock:p.stock??null};
+}
+function ecomOrder(system,o){
+  if(system==="shopify"){ const c=o.customer||{}; return {externalId:String(o.id),reference:o.name||("#"+o.order_number),name:[c.first_name,c.last_name].filter(Boolean).join(" ")||o.email||"Customer",phone:o.phone||c.phone||null,email:o.email||c.email||null,address:[o.shipping_address?.address1,o.shipping_address?.city,o.shipping_address?.country].filter(Boolean).join(", ")||null,items:(o.line_items||[]).map(i=>({name:i.title,quantity:i.quantity,unitPrice:Number(i.price||0)})),total:Number(o.total_price||0),currency:o.currency||null,status:o.fulfillment_status==="fulfilled"?"delivered":o.cancelled_at?"cancelled":"pending",paymentStatus:o.financial_status==="paid"?"paid":"unpaid"}; }
+  if(system==="woocommerce"){ const b=o.billing||{}; return {externalId:String(o.id),reference:"#"+(o.number||o.id),name:[b.first_name,b.last_name].filter(Boolean).join(" ")||"Customer",phone:b.phone||null,email:b.email||null,address:[b.address_1,b.city,b.country].filter(Boolean).join(", ")||null,items:(o.line_items||[]).map(i=>({name:i.name,quantity:i.quantity,unitPrice:Number(i.price||0)})),total:Number(o.total||0),currency:o.currency||null,status:o.status==="completed"?"delivered":o.status==="cancelled"?"cancelled":"pending",paymentStatus:o.date_paid?"paid":"unpaid"}; }
+  return {externalId:String(o.id??o.reference),reference:String(o.reference||o.id),name:o.name||o.customer?.name||"Customer",phone:o.phone||o.customer?.phone||null,email:o.email||o.customer?.email||null,address:o.address||null,items:(o.items||[]).map(i=>({name:i.name,quantity:i.quantity||1,unitPrice:Number(i.unitPrice??i.price??0)})),total:Number(o.total||0),currency:o.currency||null,status:o.status||"pending",paymentStatus:o.paymentStatus||"unpaid"};
+}
+async function ecomUpsert(db,wid,system,products,orders){
+  let pAdded=0,pChanged=0,oAdded=0,oChanged=0;
+  const exP=await docList(db,"products",wid,2000);
+  for(const raw of products||[]){ const p=ecomProduct(system,raw); if(!p.name) continue;
+    const found=exP.find(x=>x.source===system&&String(x.externalId)===p.externalId)||exP.find(x=>!x.source&&x.name.toLowerCase()===String(p.name).toLowerCase());
+    const saved=await docPut(db,"products",wid,{...(found||{}),name:String(p.name).slice(0,160),kind:"product",price:p.price,unit:p.unit||found?.unit||"",description:p.description||found?.description||"",active:p.active,source:system,externalId:p.externalId,sku:p.sku,stock:p.stock});
+    if(!found){exP.push(saved);pAdded++;}else pChanged++; }
+  const exO=await docList(db,"orders",wid,2000);
+  for(const raw of orders||[]){ const o=ecomOrder(system,raw);
+    const found=exO.find(x=>x.source===system&&String(x.externalId)===o.externalId);
+    const saved=await docPut(db,"orders",wid,{...(found||{}),...o,source:system,summary:o.items.map(i=>i.quantity+" x "+i.name).join(", ")});
+    if(!found){exO.push(saved);oAdded++;}else oChanged++; }
+  return {productsAdded:pAdded,productsUpdated:pChanged,ordersAdded:oAdded,ordersUpdated:oChanged};
+}
+async function ecomSecrets(env,conn){ if(!conn.encryptedSecrets) return {}; try{ return JSON.parse(await decryptToken(env,conn.encryptedSecrets)); }catch{ return {}; } }
+
 // ---------- main handler ----------
 async function handleInner(req,env,execCtx){
   const url=new URL(req.url);
@@ -830,7 +884,7 @@ async function handleInner(req,env,execCtx){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.6. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.7. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -908,6 +962,31 @@ async function handleInner(req,env,execCtx){
       const tr=customers.map(c=>`<tr><td><b>${esc(c.business_name)}</b><br><small>${esc(c.email||c.people[0]?.email||"")}</small></td><td>${esc(c.plan)}</td><td>${esc(c.status)}</td><td>${c.used} / ${c.limit}<br><small>${c.left} left</small></td><td>$${Number(c.wallet).toFixed(2)}</td><td>${esc(c.people.map(p=>p.name+" ("+p.role+")").join(", ")||"-")}</td><td><a class="btn" href="/admin/customer/${esc(c.id)}">Manage</a></td></tr>`).join("");
       const inner=`<div class="cards"><div class="card"><b>${customers.length}</b>Customers</div><div class="card"><b>${trials}</b>Free trials</div><div class="card"><b>${customers.filter(c=>c.status==="active").length}</b>Active</div></div><h2>Customers</h2><p>Click <b>Manage</b> to control services, permissions, credits, plan and status for each client.</p>${customers.length?`<table><thead><tr><th>Customer</th><th>Plan</th><th>Status</th><th>Credits</th><th>Wallet</th><th>People</th><th></th></tr></thead><tbody>${tr}</tbody></table>`:"<p>No customers yet.</p>"}`;
       return htmlResp(shell(title,inner));
+    }
+
+    const ecomHook=path.match(/^\/webhooks\/ecommerce\/([0-9a-f-]{36})$/i);
+    if(ecomHook&&method==="POST"){
+      const conn=await docGet(db,"ecommerce_connections",ecomHook[1]);
+      if(!conn||conn.status==="disconnected") return json({error:"not_found",message:"Store connection not found."},404);
+      const wid=conn._workspaceId; const raw=await req.text();
+      const secrets=await ecomSecrets(env,conn);
+      if(secrets.webhookSecret){
+        const macB64=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC",await crypto.subtle.importKey("raw",new TextEncoder().encode(secrets.webhookSecret),{name:"HMAC",hash:"SHA-256"},false,["sign"]),new TextEncoder().encode(raw)))));
+        const given=req.headers.get("x-shopify-hmac-sha256")||req.headers.get("x-wc-webhook-signature")||"";
+        const hexOk=safeEq(req.headers.get("x-climeam-signature")||"","sha256="+await hmacHex(secrets.webhookSecret,raw));
+        const plainOk=safeEq(req.headers.get("x-webhook-secret")||"",secrets.webhookSecret);
+        if(!safeEq(given,macB64)&&!hexOk&&!plainOk) return json({error:"webhook_signature_failed",message:"Webhook signature failed."},403);
+      }
+      let payload={}; try{ payload=JSON.parse(raw||"{}"); }catch{ return json({error:"invalid_json"},400); }
+      const topic=(req.headers.get("x-shopify-topic")||req.headers.get("x-wc-webhook-topic")||payload.type||payload.topic||"").toLowerCase();
+      const isProduct=topic.includes("product")||payload.kind==="product";
+      const isOrder=topic.includes("order")||payload.kind==="order"||(!isProduct&&(payload.line_items||payload.items));
+      let counts={productsAdded:0,productsUpdated:0,ordersAdded:0,ordersUpdated:0};
+      if(isProduct) counts=await ecomUpsert(db,wid,conn.system,[payload.product||payload],[]);
+      else if(isOrder) counts=await ecomUpsert(db,wid,conn.system,[],[payload.order||payload]);
+      conn.lastWebhookAt=nowIso(); conn.lastSyncAt=nowIso(); await docPut(db,"ecommerce_connections",wid,conn);
+      await docPut(db,"ecommerce_log",wid,{connectionId:conn.id,ok:true,object:isProduct?"product":isOrder?"order":"webhook",message:"Webhook "+(topic||"received")+" processed."});
+      return json({ok:true,received:true,...counts});
     }
     // Meta webhook (before body parse)
     if(path==="/webhooks/meta"&&method==="GET"){
@@ -2604,6 +2683,78 @@ async function handleInner(req,env,execCtx){
         channels:chanKeys.map(ch=>({channel:ch,chats:convs.filter(c=>c.channel===ch).length,
           aiReplies:msgs.filter(m=>m.from==="ai"&&convs.find(c=>c.id===m.conversationId)?.channel===ch).length})),
         stages});
+    }
+
+    // ---- Ecommerce store connect (Shopify / WooCommerce / custom) ----
+    if(path==="/api/ecommerce"&&method==="GET"){
+      const wid=requireWorkspace(ctx); const w=await getWorkspace(db,wid); const view=workspaceView(w);
+      const conns=await docList(db,"ecommerce_connections",wid,20);
+      return json({allowed:view.services.find(x=>x.service==="ecommerce_sync")?.allowed||w.status==="trial",systems:ECOM_SYSTEMS,
+        connections:conns.filter(c=>c.status!=="disconnected").map(c=>({id:c.id,system:c.system,label:c.label,storeUrl:c.storeUrl,status:c.status,
+          keyHint:c.keyHint||null,lastSyncAt:c.lastSyncAt||null,lastTestAt:c.lastTestAt||null,lastWebhookAt:c.lastWebhookAt||null,lastError:c.lastError||null,
+          counts:c.counts||null,webhookUrl:base+"/webhooks/ecommerce/"+c.id}))});
+    }
+    const ecomPut=path.match(/^\/api\/ecommerce\/(shopify|woocommerce|custom)$/);
+    if(ecomPut&&method==="PUT"){
+      const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
+      const system=ecomPut[1]; const storeUrl=ecomStoreUrl(body.storeUrl,system,env);
+      const existing=(await docList(db,"ecommerce_connections",wid,20)).find(c=>c.system===system&&c.status!=="disconnected");
+      const oldSecrets=existing?await ecomSecrets(env,existing):{};
+      const secrets={...oldSecrets}; let hasNew=false;
+      for(const [k] of ECOM_SYSTEMS.find(x=>x.key===system).secrets) if(body.secrets?.[k]){ secrets[k]=String(body.secrets[k]).trim(); hasNew=true; }
+      const required=system==="shopify"?["accessToken"]:system==="woocommerce"?["consumerKey","consumerSecret"]:["apiKey"];
+      if(required.some(k=>!secrets[k])) err(400,"invalid_input","Enter the store API key/token. It is saved encrypted, never shown again.");
+      if(!env.META_TOKEN_ENCRYPTION_KEY) err(503,"setup_required","Server encryption secret is not set yet. Store keys cannot be saved safely.");
+      const saved=await docPut(db,"ecommerce_connections",wid,{...(existing||{}),system,label:ECOM_SYSTEMS.find(x=>x.key===system).name,
+        storeUrl,status:existing?.status==="connected"&&!hasNew?"connected":"pending",keyHint:"saved encrypted",
+        encryptedSecrets:await encryptToken(env,JSON.stringify(secrets)),lastError:null});
+      await audit(db,ctx,"ecommerce_connected",wid,{system,storeUrl});
+      return json({ok:true,id:saved.id,webhookUrl:base+"/webhooks/ecommerce/"+saved.id,
+        message:"Saved. Tap Test connection, then Sync products and orders. Add the webhook address in your store for live orders."});
+    }
+    const ecomAction=path.match(/^\/api\/ecommerce\/([0-9a-f-]{36})\/(test|sync|disconnect|log)$/i);
+    if(ecomAction){
+      const wid=requireWorkspace(ctx,method!=="GET");
+      const conn=await docGet(db,"ecommerce_connections",ecomAction[1],wid);
+      if(!conn) err(404,"not_found","Store connection not found.");
+      const action=ecomAction[2]; const secrets=await ecomSecrets(env,conn);
+      if(action==="log"&&method==="GET"){
+        const log=(await docList(db,"ecommerce_log",wid,200)).filter(l=>l.connectionId===conn.id);
+        return json({log:log.map(l=>({ok:l.ok,object:l.object,message:l.message,at:l.createdAt}))});
+      }
+      if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
+      if(action==="disconnect"&&method==="POST"){
+        conn.status="disconnected"; conn.encryptedSecrets=null; conn.keyHint=null;
+        await docPut(db,"ecommerce_connections",wid,conn); return json({ok:true});
+      }
+      if((action==="test"||action==="sync")&&method==="POST"){
+        try{
+          let shopName=null,products=[],orders=[];
+          if(conn.system==="shopify"){
+            const shop=await ecomFetch(env,conn,secrets,"/admin/api/2024-10/shop.json"); shopName=shop.shop?.name||null;
+            if(action==="sync"){ products=(await ecomFetch(env,conn,secrets,"/admin/api/2024-10/products.json?limit=100")).products||[];
+              orders=(await ecomFetch(env,conn,secrets,"/admin/api/2024-10/orders.json?status=any&limit=50")).orders||[]; }
+          }else if(conn.system==="woocommerce"){
+            products=await ecomFetch(env,conn,secrets,"/wp-json/wc/v3/products?per_page="+(action==="sync"?"100":"1"));
+            if(action==="sync") orders=await ecomFetch(env,conn,secrets,"/wp-json/wc/v3/orders?per_page=50");
+          }else{
+            const ping=await ecomFetch(env,conn,secrets,"/products"); products=Array.isArray(ping)?ping:(ping.products||[]);
+            if(action==="sync"){ const od=await ecomFetch(env,conn,secrets,"/orders"); orders=Array.isArray(od)?od:(od.orders||[]); }
+            else products=products.slice(0,1);
+          }
+          conn.status="connected"; conn.lastError=null; conn.lastTestAt=nowIso(); if(shopName) conn.label=shopName;
+          let counts=null;
+          if(action==="sync"){ counts=await ecomUpsert(db,wid,conn.system,products,orders); conn.counts=counts; conn.lastSyncAt=nowIso(); }
+          await docPut(db,"ecommerce_connections",wid,conn);
+          const message=action==="test"?("Connection works"+(shopName?": "+shopName:"")+"."):`Sync done: ${counts.productsAdded} products added, ${counts.productsUpdated} updated, ${counts.ordersAdded} orders added, ${counts.ordersUpdated} updated. AI now knows these prices.`;
+          await docPut(db,"ecommerce_log",wid,{connectionId:conn.id,ok:true,object:action,message});
+          return json({ok:true,message,counts});
+        }catch(e){
+          conn.status="error"; conn.lastError=String(e.message||e).slice(0,300); await docPut(db,"ecommerce_connections",wid,conn);
+          await docPut(db,"ecommerce_log",wid,{connectionId:conn.id,ok:false,object:action,message:conn.lastError});
+          return json({ok:false,message:conn.lastError});
+        }
+      }
     }
     // ---- ERP ----
     const ERP_SYSTEMS=[

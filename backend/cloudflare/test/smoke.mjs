@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.6-cloudflare-human-order-flow" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.7-cloudflare-ecommerce-connect" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -172,6 +172,50 @@ const ofEn = await call("POST", "/api/ai/test-reply", { message: "Beef Bone-In p
 check("order flow english price", /would you like to order/i.test(ofEn.data.reply.text) && ofEn.data.reply.text.includes("899"), ofEn.data.reply.text);
 const ofBn = await call("POST", "/api/ai/test-reply", { message: "Beef Bone-In \u09a6\u09be\u09ae \u0995\u09a4?" }, client);
 check("order flow bangla price", ofBn.data.reply.language === "bangla" && ofBn.data.reply.text.includes("899"), ofBn.data.reply.text);
+
+// v0.9.7 ecommerce connect: mock Shopify/Woo stores, sync, webhook
+{
+  const { createServer } = await import("node:http");
+  const store = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const u = req.url;
+    if (u.startsWith("/admin/api/2024-10/shop.json")) return res.end(JSON.stringify({ shop: { name: "Mock Shopify" } }));
+    if (u.startsWith("/admin/api/2024-10/products.json")) return res.end(JSON.stringify({ products: [{ id: 11, title: "Shopify Beef", body_html: "<p>Curry cut</p>", status: "active", variants: [{ price: "899.00", sku: "SB1", inventory_quantity: 5 }] }] }));
+    if (u.startsWith("/admin/api/2024-10/orders.json")) return res.end(JSON.stringify({ orders: [{ id: 21, name: "#1001", total_price: "1898.00", currency: "BDT", financial_status: "pending", customer: { first_name: "Karim", phone: "01812345678" }, line_items: [{ title: "Shopify Beef", quantity: 2, price: "899.00" }] }] }));
+    if (u.startsWith("/wp-json/wc/v3/products")) return res.end(JSON.stringify([{ id: 31, name: "Woo Chicken", price: "389", status: "publish", short_description: "Whole" }]));
+    if (u.startsWith("/wp-json/wc/v3/orders")) return res.end(JSON.stringify([{ id: 41, number: "55", total: "489", currency: "BDT", billing: { first_name: "Nusrat", phone: "01912345678" }, line_items: [{ name: "Woo Chicken", quantity: 1, price: "389" }] }]));
+    res.statusCode = 404; res.end("{}");
+  });
+  await new Promise(r => store.listen(8899, "127.0.0.1", r));
+  const ec0 = await call("GET", "/api/ecommerce", null, client);
+  check("ecommerce systems listed", ec0.data.systems.map(x=>x.key).join(",") === "shopify,woocommerce,custom", JSON.stringify(ec0.data).slice(0,200));
+  const putS = await call("PUT", "/api/ecommerce/shopify", { storeUrl: "http://127.0.0.1:8899", secrets: { accessToken: "shpat_test", webhookSecret: "whsec-test" } }, client);
+  check("shopify save encrypted + webhook url", putS.data.ok && putS.data.webhookUrl.includes("/webhooks/ecommerce/") && !JSON.stringify(putS.data).includes("shpat"), JSON.stringify(putS.data));
+  const testS = await call("POST", "/api/ecommerce/" + putS.data.id + "/test", {}, client);
+  check("shopify test connection", testS.data.ok && /Mock Shopify/.test(testS.data.message), JSON.stringify(testS.data));
+  const syncS = await call("POST", "/api/ecommerce/" + putS.data.id + "/sync", {}, client);
+  check("shopify sync products+orders", syncS.data.ok && syncS.data.counts.productsAdded === 1 && syncS.data.counts.ordersAdded === 1, JSON.stringify(syncS.data));
+  const syncS2 = await call("POST", "/api/ecommerce/" + putS.data.id + "/sync", {}, client);
+  check("shopify sync no duplicates", syncS2.data.counts.productsAdded === 0 && syncS2.data.counts.ordersAdded === 0 && syncS2.data.counts.productsUpdated === 1, JSON.stringify(syncS2.data.counts));
+  const putW = await call("PUT", "/api/ecommerce/woocommerce", { storeUrl: "http://127.0.0.1:8899", secrets: { consumerKey: "ck_test", consumerSecret: "cs_test" } }, client);
+  const syncW = await call("POST", "/api/ecommerce/" + putW.data.id + "/sync", {}, client);
+  check("woo sync products+orders", syncW.data.ok && syncW.data.counts.productsAdded === 1 && syncW.data.counts.ordersAdded === 1, JSON.stringify(syncW.data));
+  const ecList = await call("GET", "/api/ecommerce", null, client);
+  check("ecommerce list no secrets", ecList.data.connections.length === 2 && !JSON.stringify(ecList.data).includes("shpat_test") && !JSON.stringify(ecList.data).includes("cs_test"), JSON.stringify(ecList.data).slice(0,240));
+  const ords = await call("GET", "/api/orders", null, client);
+  check("store orders in Orders", ords.data.orders.some(o=>o.reference==="#1001"&&o.total===1898) && ords.data.orders.some(o=>o.reference==="#55"), JSON.stringify(ords.data.orders).slice(0,240));
+  // signed Shopify webhook order
+  const whPayload = JSON.stringify({ id: 22, name: "#1002", total_price: "899.00", currency: "BDT", customer: { first_name: "Hook" }, line_items: [{ title: "Shopify Beef", quantity: 1, price: "899.00" }] });
+  const wk = await crypto.subtle.importKey("raw", new TextEncoder().encode("whsec-test"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const wmac = await crypto.subtle.sign("HMAC", wk, new TextEncoder().encode(whPayload));
+  const wsig = Buffer.from(wmac).toString("base64");
+  const wh = await fetch(BASE + "/webhooks/ecommerce/" + putS.data.id, { method: "POST", headers: { "Content-Type": "application/json", "x-shopify-topic": "orders/create", "x-shopify-hmac-sha256": wsig }, body: whPayload });
+  const whData = await wh.json();
+  check("ecommerce webhook signed order", wh.status === 200 && whData.ordersAdded === 1, JSON.stringify(whData));
+  const whBad = await fetch(BASE + "/webhooks/ecommerce/" + putS.data.id, { method: "POST", headers: { "Content-Type": "application/json", "x-shopify-topic": "orders/create", "x-shopify-hmac-sha256": "bad" }, body: whPayload });
+  check("ecommerce webhook bad signature 403", whBad.status === 403, String(whBad.status));
+  store.close();
+}
 // website chat widget
 const setup = await call("GET", "/api/setup", null, client);
 const wkey = setup.data.widget.key;
