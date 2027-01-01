@@ -1,3 +1,10 @@
+## 0.9.6 - Human order flow: price -> order? -> name -> address -> phone -> total
+- Bot talks like a human in short texts (owner direction): price question gets only item + price + unit, then "Would you like to order?" in the customer language (English/Bangla/Banglish). No description dump.
+- Yes -> quantity if unknown -> name only -> delivery address only -> phone number only. One question per message, never re-asks given details, reads past messages in the chat.
+- Then short summary with exact maths from the client panel catalogue + deliveryFee (area fee in delivery text, e.g. Dhaka 100 / Gazipur-Tongi 150, and free-delivery-over respected): quantity x item, delivery charge, total including delivery, COD if set, name/address/phone, reply YES to confirm or NO to stop. Delivery charge is never invented when not set.
+- YES creates a real pending order in Orders with reference, item, subtotal, delivery charge and total; bot thanks customer by name. NO at any step stops politely. Deterministic flow runs before the model on Meta, website chat and AI test so prices/totals are exact; same steps are also in the model prompt for free-form chats.
+- Rule fallback price/order replies shortened to match.
+
 ## 0.9.5 - Human reply delay 5-10s + language match + tone learning
 - Every bot reply (Meta WhatsApp/Facebook/Instagram, website chat, AI test) waits a random 5-10 seconds total from the customer message, like a person typing. AI generation time counts inside the wait. Health reports botReplyDelayMs {min:5000,max:10000,random:true}; test/chat replies report delayMs + language.
 - Meta webhook replies run in background (waitUntil) so Meta gets 200 fast and does not retry; per-conversation queue keeps reply order for rapid messages.

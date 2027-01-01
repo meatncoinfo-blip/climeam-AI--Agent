@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.9.5-cloudflare-human-reply-delay";
+const VERSION = "0.9.6-cloudflare-human-order-flow";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -383,6 +383,8 @@ function humanizeReply(text,lang,businessName){
     .replace(/\b(as an? (ai|artificial intelligence|chatbot|bot|virtual assistant|language model)[^.!?\n]*[.!?]?)/gi,"")
     .replace(/\b(i am|i'm|im) (an? )?(ai|artificial intelligence|chatbot|bot|virtual assistant|language model|automated (assistant|system|reply))\b[^.!?\n]*[.!?]?/gi,"")
     .replace(/\b(this is|you are (chatting|talking) with) (an? )?(ai|chatbot|bot|virtual assistant)\b[^.!?\n]*[.!?]?/gi,"")
+    .replace(/\b(ami|ami ekjon|ami ekta) (ai|chatbot|bot|virtual assistant)\b[^.!?\n]*[.!?]?/gi,"")
+    .replace(/(আমি|আমি একজন|আমি একটি) (AI|এআই|চ্যাটবট|বট)[^।.!?\n]*[।.!?]?/g,"")
     .replace(/[ \t]{2,}/g," ").replace(/\n{3,}/g,"\n\n").trim();
   if(!out) out=lang==="bangla"?"জি, বলুন। আমি সাহায্য করছি।":lang==="banglish"?"Ji bolun, ami help korchi.":`Hi, this is the ${businessName||"team"} team. How can we help?`;
   return out.slice(0,1200);
@@ -418,6 +420,188 @@ function styleSignals(msgs){
     avgCustomerChars:cust.length?Math.round(lenSum/cust.length):0,avgTeamReplyChars:teamLen,
     sampleChats:cust.length};
 }
+// ---------- Human order flow (owner direction 2027-01-01) ----------
+// Price short -> "Would you like to order?" -> yes -> name -> address ->
+// phone (one question at a time) -> item + delivery = total -> confirm.
+// Deterministic (not model-guessed) so prices/totals are exact from the
+// catalogue + deliveryFee the client set in their panel. Works in English,
+// Bangla and Banglish, reading the past messages in this chat.
+const OF_YES=/^\s*(yes|yeah|yep|ok|okay|sure|confirm|correct|go ahead|please do|ji|ha|haa|hmm|thik ache|koren|korun|nibo|lagbe|হ্যাঁ|জি|ঠিক আছে|করুন|নিবো|লাগবে)\b/i;
+const OF_NO=/^\s*(no|nope|cancel|stop|not now|na|nah|lagbe na|korbo na|না|লাগবে না|করবো না)\b/i;
+const ofNorm=(s)=>String(s||"").toLowerCase().replace(/[০-৯]/g,d=>"০১২৩৪৫৬৭৮৯".indexOf(d))
+  .replace(/[^\p{L}\p{N}\s]/gu," ").replace(/\s+/g," ").trim();
+const ofTokens=(s)=>ofNorm(s).split(" ").filter(w=>w&&!["with","and","the","per","price","dam","koto","কত","দাম"].includes(w));
+function ofMoney(n,currency){ const v=Math.round(Number(n)*100)/100;
+  const sym={BDT:"৳",USD:"$",GBP:"£",EUR:"€",AUD:"A$",INR:"₹"}[currency];
+  return (sym||((currency||"")+" "))+v.toLocaleString("en-US",{minimumFractionDigits:Number.isInteger(v)?0:2,maximumFractionDigits:2}); }
+function ofQty(text){
+  const t=ofNorm(text).replace(/\b(ek|এক)\b/g,"1").replace(/\b(dui|দুই)\b/g,"2").replace(/\b(tin|তিন)\b/g,"3")
+    .replace(/\b(char|চার)\b/g,"4").replace(/\b(pach|পাঁচ)\b/g,"5").replace(/\b(half|আধা)\b/g,"0.5");
+  const m=t.match(/(\d+(?:\.\d+)?)\s*(kg|kilo|kilos|g|gram|grams|pcs|piece|pieces|pack|packs|set|sets|x)?\b/);
+  if(!m) return null; let q=Number(m[1]); if(/^(g|gram)/.test(m[2]||"")) q=q/1000;
+  return q>0&&q<=1000?q:null;
+}
+function ofPhone(text){ const m=String(text||"").replace(/\d{4}-\d{2}-\d{2}/g,"").match(/(\+?\d[\d\s().-]{6,17}\d)/);
+  const d=m&&m[1].replace(/\D/g,""); return d&&d.length>=8&&d.length<=15?m[1].trim():null; }
+function ofMatchProducts(products,text){
+  const norm=ofNorm(text), said=new Set(ofTokens(text));
+  const scored=(products||[]).filter(p=>p.active!==false&&p.kind!=="service").map(p=>{
+    const toks=ofTokens(p.name), hit=toks.filter(w=>said.has(w)).length;
+    const phrase=norm.includes(ofNorm(p.name))?10:0;
+    return {p,hit,score:phrase+hit*2-(toks.length-hit)}; })
+    .filter(r=>r.hit>0).sort((a,b)=>b.score-a.score||b.hit-a.hit);
+  if(!scored.length) return [];
+  const top=scored[0];
+  // Clear winner only: exact phrase, or strictly ahead of the next match.
+  if(top.score>=10||!scored[1]||top.score>scored[1].score) return [top.p];
+  return scored.filter(r=>r.score===top.score).map(r=>r.p);
+}
+function ofStage(assistantText){
+  const t=String(assistantText||"");
+  if(/order confirmed|অর্ডার কনফার্ম|order confirm hoyeche/i.test(t)) return "done";
+  if(/reply yes to confirm|confirm korbo\?|confirm korte|কনফার্ম করবো\?|কনফার্ম করতে|total:|মোট:/i.test(t)) return "confirm";
+  if(/phone number|phone number ta|ফোন নম্বর/i.test(t)) return "phone";
+  if(/delivery address|address ta|ঠিকানাটা|ঠিকানা/i.test(t)) return "address";
+  if(/your name|apnar nam|আপনার নাম/i.test(t)) return "name";
+  if(/how many|how much quantity|kototuku|koto kg|কতটুকু|কত কেজি/i.test(t)) return "qty";
+  if(/would you like to order|order korte chan|order korben|অর্ডার করতে চান|অর্ডার করবেন/i.test(t)) return "order?";
+  return null;
+}
+function ofDeliveryFee(ctx,address,subtotal){
+  const p=ctx.profile||{};
+  if(p.freeDeliveryOver&&subtotal>=Number(p.freeDeliveryOver)) return 0;
+  // Area fee written in the client's delivery text, e.g. "Dhaka 100,
+  // Gazipur/Tongi 150", wins over the single deliveryFee field.
+  const area=String(address||"").toLowerCase(), text=String(p.delivery||"");
+  for(const name of ["gazipur","tongi","dhaka"]){ if(!area.includes(name)) continue;
+    const m=text.match(new RegExp(name+"[^0-9]{0,40}(\\d+(?:\\.\\d+)?)","i"))
+      ||text.match(new RegExp("(\\d+(?:\\.\\d+)?)[^0-9]{0,20}"+name,"i"));
+    if(m) return Number(m[1]); }
+  return p.deliveryFee===null||p.deliveryFee===undefined||p.deliveryFee===""?null:Number(p.deliveryFee);
+}
+async function orderFlowReply(db,w,ctx,msg){
+  const history=(ctx.history||[]).slice(-20);
+  const lang0=detectLanguage(msg);
+  const priorLang=[...history].reverse().find(m=>m.from==="customer"&&detectLanguage(m.text)!=="english");
+  const lang=lang0!=="english"?lang0:(priorLang?detectLanguage(priorLang.text):"english");
+  const L=(en,bn,bl)=>lang==="bangla"?bn:lang==="banglish"?bl:en;
+  const currency=ctx.profile?.currency||ctx.currency||"USD";
+  const out=(reply,decision="order_flow",extra={})=>({reply:humanizeReply(reply,lang,ctx.businessName),
+    decision,needsHuman:Boolean(extra.needsHuman),language:lang,...extra});
+  const lastAssistant=[...history].reverse().find(m=>m.from!=="customer");
+  const stage=lastAssistant?ofStage(lastAssistant.text):null;
+  const lower=ofNorm(msg);
+  const priceIntent=/(price|cost|how much|dam|koto|দাম|কত)/.test(lower);
+  const orderIntent=/(order|buy|kinbo|nibo|lagbe|অর্ডার|কিনবো|নিবো|লাগবে)/.test(lower);
+  // Rebuild what we already know from this chat: item, qty, name, address, phone.
+  let product=null,qty=null,name=null,address=null,phone=null,agreed=false;
+  const turns=[...history,{from:"customer",text:msg}];
+  for(let i=0;i<turns.length;i++){ const m=turns[i], text=String(m.text||"");
+    if(m.from!=="customer"){ const found=ofMatchProducts(ctx.products,text);
+      if(found.length===1) product=found[0]; continue; }
+    const found=ofMatchProducts(ctx.products,text);
+    if(found.length===1) product=found[0];
+    const q=ofQty(text.replace(ofPhone(text)||""," ")); if(q&&found.length) qty=q;
+    const prevStage=i>0&&turns[i-1].from!=="customer"?ofStage(turns[i-1].text):null;
+    if(prevStage==="order?"&&OF_YES.test(text)) agreed=true;
+    if(prevStage==="qty"&&q) qty=q;
+    if(prevStage==="name"&&!OF_YES.test(text)&&!OF_NO.test(text)){
+      phone=phone||ofPhone(text);
+      const clean=text.replace(ofPhone(text)||""," ").replace(/\b(my name is|name is|ami|amar nam|আমার নাম)\b/gi," ")
+        .replace(/[^\p{L}\p{M}\s.'-]/gu," ").replace(/\s+/g," ").trim();
+      if(clean&&clean.length<=60) name=clean; }
+    if(prevStage==="address"&&text.trim().length>=5){ phone=phone||ofPhone(text);
+      address=text.replace(ofPhone(text)||""," ").replace(/\s+/g," ").trim().slice(0,300)||address; }
+    if(prevStage==="phone") phone=ofPhone(text)||phone;
+  };
+  const inFlow=Boolean(stage&&stage!=="done");
+  if(!inFlow&&!priceIntent&&!orderIntent) return null;
+  if(inFlow&&OF_NO.test(msg))
+    return out(L("No problem. Anything else?","ঠিক আছে, সমস্যা নেই। আর কিছু লাগবে?","Thik ache, problem nai. Ar kichu lagbe?"),"order_cancelled");
+  if(stage==="done"&&OF_YES.test(msg))
+    return out(L("Your order is already confirmed. Thank you!","আপনার অর্ডার আগেই কনফার্ম হয়েছে। ধন্যবাদ!","Apnar order agei confirm hoyeche. Dhonnobad!"),"order_confirmed");
+  const askName=()=>out(L("Sure. Your name please?","অবশ্যই। আপনার নামটা বলুন?","Obosshoi. Apnar nam ta bolun?"));
+  const askAddress=()=>out(L(`Thank you${name?", "+name:""}. Delivery address please?`,
+    `ধন্যবাদ${name?", "+name:""}। ডেলিভারির ঠিকানাটা বলুন?`,`Dhonnobad${name?", "+name:""}. Delivery address ta bolun?`));
+  const askPhone=()=>out(L("Thank you. Phone number please?","ধন্যবাদ। ফোন নম্বরটা বলুন?","Dhonnobad. Phone number ta bolun?"));
+  const priceLine=(p)=>p.price===null||p.price===undefined||Number.isNaN(Number(p.price))
+    ?L(`${p.name} price we will confirm shortly.`,`${p.name}-এর দামটা আমরা একটু পরেই কনফার্ম করছি।`,`${p.name} er dam ta amra ektu porei confirm korchi.`)
+    :`${p.name} ${ofMoney(p.price,currency)}${p.unit?"/"+p.unit:""}.`;
+  // Stage steps first: one short question at a time.
+  if(stage==="confirm"){
+    if(!OF_YES.test(msg)) return out(L("Please reply YES to confirm, or NO to stop.",
+      "কনফার্ম করতে YES লিখুন, না হলে NO লিখুন।","Confirm korte YES likhun, na hole NO likhun."));
+    if(!product||!qty||!name||!address||!phone)
+      return out(L("Sorry, one detail is missing. A colleague will help here.",
+        "দুঃখিত, একটা তথ্য বাকি আছে। আমাদের একজন সহকর্মী এখানেই সাহায্য করছেন।",
+        "Sorry, ekta detail baki ache. Amader ekjon colleague ekhanei help korchen."),"needs_human",{needsHuman:true});
+    const subtotal=Math.round(qty*Number(product.price||0)*100)/100;
+    const fee=ofDeliveryFee(ctx,address,subtotal);
+    const total=subtotal+(fee||0);
+    const order=await docPut(db,"orders",w.id,{reference:await nextRef(db,w.id,"order","ORD"),
+      contactId:null,name,phone,email:null,address,
+      paymentMethod:/cash|cod/i.test(ctx.profile?.payment||"")?"Cash on delivery":(ctx.profile?.payment||null),
+      paymentStatus:"unpaid",items:[{name:product.name,quantity:qty,unitPrice:Number(product.price||0),unit:product.unit||null,total:subtotal}],
+      subtotal,discount:0,deliveryCharge:fee||0,tax:0,total,currency,status:"pending",source:"chat",notes:null});
+    return out(L(`Order confirmed. Reference: ${order.reference}. Total ${ofMoney(total,currency)}. Thank you, ${name}!`,
+      `অর্ডার কনফার্ম হয়েছে। রেফারেন্স: ${order.reference}। মোট ${ofMoney(total,currency)}। ধন্যবাদ, ${name}!`,
+      `Order confirm hoyeche. Reference: ${order.reference}. Total ${ofMoney(total,currency)}. Dhonnobad, ${name}!`),
+      "order_confirmed",{orderReference:order.reference,orderTotal:total});
+  };
+  const summary=()=>{
+    if(!product||!qty) return out(L("Which item and how much would you like?","কোনটা, কতটুকু লাগবে?","Konta, kototuku lagbe?"));
+    const subtotal=Math.round(qty*Number(product.price||0)*100)/100;
+    const fee=ofDeliveryFee(ctx,address,subtotal);
+    const item=`${qty}${product.unit?" "+product.unit:" x"} ${product.name} ${ofMoney(subtotal,currency)}`;
+    if(fee===null) return out(L(`${item}. Delivery charge we will confirm shortly. Name: ${name}. Address: ${address}. Phone: ${phone}.`,
+      `${item}। ডেলিভারি চার্জটা একটু পরেই কনফার্ম করছি। নাম: ${name}। ঠিকানা: ${address}। ফোন: ${phone}।`,
+      `${item}. Delivery charge ta ektu porei confirm korchi. Nam: ${name}. Address: ${address}. Phone: ${phone}.`),
+      "needs_human",{needsHuman:true});
+    const total=subtotal+fee, cod=/cash|cod/i.test(ctx.profile?.payment||"")
+      ?L(", cash on delivery",", ক্যাশ অন ডেলিভারি",", cash on delivery"):"";
+    return out(L(`${item}. Delivery ${fee?ofMoney(fee,currency):"free"}. Total: ${ofMoney(total,currency)}${cod}. Name: ${name}. Address: ${address}. Phone: ${phone}. Reply YES to confirm, or NO to stop.`,
+      `${item}। ডেলিভারি ${fee?ofMoney(fee,currency):"ফ্রি"}। মোট: ${ofMoney(total,currency)}${cod}। নাম: ${name}। ঠিকানা: ${address}। ফোন: ${phone}। কনফার্ম করতে YES, না হলে NO লিখুন।`,
+      `${item}. Delivery ${fee?ofMoney(fee,currency):"free"}. Total: ${ofMoney(total,currency)}${cod}. Nam: ${name}. Address: ${address}. Phone: ${phone}. Confirm korte YES, na hole NO likhun.`));
+  };
+  if(stage==="phone"){
+    if(!phone) return out(L("Please share a valid phone number.","সঠিক ফোন নম্বরটা দিন please।","Sothik phone number ta din please."));
+    return summary(); }
+  if(stage==="address"){ if(!address) return askAddress(); return phone?summary():askPhone(); }
+  if(stage==="name"){ if(!name) return askName(); return askAddress(); }
+  if(stage==="qty"){
+    if(!qty) return out(L("How much would you like? For example 1 kg.","কতটুকু লাগবে? যেমন ১ কেজি।","Kototuku lagbe? Jemon 1 kg."));
+    return askName(); }
+  if(stage==="order?"){
+    if(OF_YES.test(msg)||orderIntent){ agreed=true;
+      if(!product) return out(L("Sure. Which item would you like?","অবশ্যই। কোনটা নিবেন?","Obosshoi. Konta niben?"));
+      if(!qty) return out(L(`${priceLine(product)} How many ${product.unit||"pieces"} would you like?`,
+        `${priceLine(product)} কতটুকু লাগবে?`,`${priceLine(product)} Kototuku lagbe?`));
+      return askName(); }
+    return null; // not a yes: let normal chat handle it
+  };
+  // Fresh price / order message.
+  const found=ofMatchProducts(ctx.products,msg);
+  if(found.length>1){
+    const list=found.slice(0,4).map(p=>`${p.name} ${p.price==null?"":ofMoney(p.price,currency)+(p.unit?"/"+p.unit:"")}`).join(", ");
+    return out(L(`Which one? ${list}.`,`কোনটা? ${list}।`,`Konta? ${list}.`),"order_choose_item");
+  };
+  if(found.length===1){ product=found[0];
+    if(orderIntent&&qty) return askName();
+    if(orderIntent&&!qty) return out(L(`${priceLine(product)} How many ${product.unit||"pieces"} would you like?`,
+      `${priceLine(product)} কতটুকু লাগবে?`,`${priceLine(product)} Kototuku lagbe?`));
+    const sub=qty&&product.price!=null?L(` ${qty}${product.unit?" "+product.unit:""} is ${ofMoney(qty*Number(product.price),currency)}.`,
+      ` ${qty}${product.unit?" "+product.unit:""} ${ofMoney(qty*Number(product.price),currency)}।`,
+      ` ${qty}${product.unit?" "+product.unit:""} ${ofMoney(qty*Number(product.price),currency)}.`):"";
+    return out(priceLine(product)+sub+L(" Would you like to order?"," অর্ডার করতে চান?"," Order korte chan?"),"order_price");
+  };
+  if(orderIntent) return out(L("Sure. Which item would you like?","অবশ্যই। কোনটা নিবেন?","Obosshoi. Konta niben?"),"order_choose_item");
+  if(priceIntent&&(ctx.products||[]).length){
+    const list=ctx.products.filter(p=>p.price!=null).slice(0,4)
+      .map(p=>`${p.name} ${ofMoney(p.price,currency)}${p.unit?"/"+p.unit:""}`).join(", ");
+    return out(L(`Which item price? For example: ${list}.`,`কোনটার দাম জানতে চান? যেমন: ${list}।`,`Kontar dam jante chan? Jemon: ${list}.`),"order_choose_item");
+  };
+  return null;
+}
 function ruleReply(ctx,msg){
   const lower=msg.toLowerCase(), lang=detectLanguage(msg); let reply=null,decision="rule_based";
   const L=(en,bn,bl)=>lang==="bangla"?bn:lang==="banglish"?bl:en;
@@ -425,7 +609,7 @@ function ruleReply(ctx,msg){
   if(faq){ reply=faq.a||faq.answer; decision="faq"; }
   if(!reply){
     const prod=(ctx.products||[]).find(x=>lower.includes(String(x.name).toLowerCase()));
-    if(prod){ reply=`${prod.name} ${L("is","এর দাম","er dam")} ${prod.price} ${prod.currency||ctx.currency||""}. ${prod.description||""} ${L("Would you like to order?","অর্ডার করতে চান?","Order korte chan?")}`; decision="product"; }
+    if(prod){ reply=`${prod.name} ${prod.price} ${prod.currency||ctx.profile?.currency||ctx.currency||""}${prod.unit?"/"+prod.unit:""}. ${L("Would you like to order?","অর্ডার করতে চান?","Order korte chan?")}`; decision="product"; }
     else if(/(price|cost|service|product|menu)/.test(lower)&&(ctx.products||[]).length){
       reply=L("Here are some options: ","কিছু অপশন দিচ্ছি: ","Kichu option dichhi: ")+ctx.products.slice(0,5).map(x=>`${x.name} (${x.price} ${x.currency||ctx.currency||""})`).join(", ")+L(". Which one do you need?","। কোনটা লাগবে?",". Konta lagbe?"); decision="product_list";
     }
@@ -438,7 +622,7 @@ function ruleReply(ctx,msg){
     else if(/(delivery|deliver|ডেলিভারি)/.test(lower)) reply=p.delivery||L("Please share your address, we will confirm delivery.","ঠিকানাটা দিন, ডেলিভারি কনফার্ম করছি।","Address ta din, delivery confirm korchi.");
     else if(/(pay|payment|bkash|nagad|card|cash|পেমেন্ট)/.test(lower)) reply=p.payment||L("We will confirm payment options for your order.","অর্ডারের পেমেন্টের বিষয়টা আমরা কনফার্ম করে দিচ্ছি।","Order er payment er bishoyta amra confirm kore dichhi.");
     else if(/(book|appointment|reserve|বুকিং)/.test(lower)) reply=L("Sure. Please share your name, phone number, service, preferred date and time. We will confirm the booking.","অবশ্যই। নাম, ফোন নম্বর, সার্ভিস, তারিখ আর সময়টা বলুন। আমরা বুকিং কনফার্ম করছি।","Obosshoi. Nam, phone number, service, date ar time ta bolun. Amra booking confirm korchi.");
-    else if(/(order|buy|kinbo|nibo|অর্ডার)/.test(lower)) reply=L("Sure. Please share the item, quantity, your name, phone number and delivery address.","অবশ্যই। কোনটা, কতটুকু, আপনার নাম, ফোন নম্বর আর ডেলিভারির ঠিকানাটা বলুন।","Obosshoi. Konta, kototuku, apnar nam, phone number ar delivery address ta bolun.");
+    else if(/(order|buy|kinbo|nibo|অর্ডার)/.test(lower)) reply=L("Sure. Which item would you like?","অবশ্যই। কোনটা নিবেন?","Obosshoi. Konta niben?");
     else if(p.healthRules&&/(pain|diagnos|medicine|treatment|symptom|emergency)/.test(lower)){ reply="I cannot give medical advice. Please contact the clinic team directly. If this is an emergency, call emergency services now."; decision="human_handover"; }
     else if(/^(hi|hello|hey|salam|assalamu|আসসালামু|হ্যালো)\b/.test(lower.trim())){ reply=L(`Hello, welcome to ${ctx.businessName}. How can we help?`,`আসসালামু আলাইকুম, ${ctx.businessName}-এ স্বাগতম। কীভাবে সাহায্য করতে পারি?`,`Assalamu alaikum, ${ctx.businessName} e shagotom. Kivabe help korte pari?`); decision="greeting"; }
     else { reply=L(`Thanks for messaging ${ctx.businessName}. Please share your name and phone number, we will help you quickly.`,`${ctx.businessName}-এ মেসেজ করার জন্য ধন্যবাদ। নাম আর ফোন নম্বরটা দিন, আমরা দ্রুত সাহায্য করছি।`,`${ctx.businessName} e message korar jonno dhonnobad. Nam ar phone number ta din, amra druto help korchi.`); decision="needs_human"; }
@@ -463,6 +647,7 @@ function aiSystem(ctx){
     "If the answer is not in the business information, say we will confirm shortly and ask for name and phone number, in the customer language.",
     "For medical, legal, complaint, refund, emergency, or angry customer messages, do not advise. Say a colleague will help here. For emergency, tell them to call emergency services now.",
     "Keep reply short, plain, and helpful. Ask one next question when needed for booking or order. Never use em dashes.",
+    "ORDER FLOW, talk like a human in short texts, one step per message: (1) Customer asks price: reply only item + price + unit, then ask 'Would you like to order?' in their language. No description dump, no list unless they asked for options. (2) They say yes: if quantity is not known ask quantity only, else ask their name only. (3) Then ask delivery address only. (4) Then ask phone number only. Never ask name, address and phone in one message, and never re-ask what they already gave. (5) Then show short summary: quantity x item = subtotal, delivery charge from business information, total including delivery, payment method if known, name/address/phone, and ask them to reply YES to confirm or NO to stop. Calculate totals exactly from catalogue prices and deliveryFee; if delivery charge is not in business information, do not invent it, say we will confirm it shortly. (6) They confirm: thank them by name and say the order is confirmed. If they say no at any step, stop politely in one short line.",
     "Business information JSON: "+JSON.stringify(business).slice(0,12000)].join("\n");
 }
 const aiNeedsHuman=(ctx,msg)=>Boolean(ctx.profile?.healthRules&&/(pain|diagnos|medicine|treatment|symptom|emergency|legal|lawyer|court|complaint|refund|angry)/.test(msg.toLowerCase()));
@@ -509,6 +694,7 @@ async function aiContext(db,w){
 }
 async function aiReply(env,db,w,msg,history=[]){
   const ctx=await aiContext(db,w); ctx.history=history;
+  if(!aiNeedsHuman(ctx,msg)){ const flow=await orderFlowReply(db,w,ctx,msg).catch(()=>null); if(flow) return flow; }
   let out=null;
   try{ out=await cloudflareReply(env,ctx,msg); }catch{ out=null; }
   if(!out){ try{ out=await geminiReply(env,ctx,msg); }catch{ out=null; } }
@@ -645,7 +831,7 @@ async function handleInner(req,env,execCtx){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.5. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.6. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){

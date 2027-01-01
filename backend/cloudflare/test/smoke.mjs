@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.5-cloudflare-human-reply-delay" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.6-cloudflare-human-order-flow" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -145,6 +145,33 @@ const aiBn = await call("POST", "/api/ai/test-reply", { message: "আসসা�
 check("bangla reply language", aiBn.data.reply.language==="bangla" && /[\u0980-\u09FF]/.test(aiBn.data.reply.text), JSON.stringify(aiBn.data.reply).slice(0,200));
 const aiBl = await call("POST", "/api/ai/test-reply", { message: "bhai dam koto, delivery kobe hobe?" }, client);
 check("banglish reply language", aiBl.data.reply.language==="banglish" && !/ai assistant/i.test(aiBl.data.reply.text), JSON.stringify(aiBl.data.reply).slice(0,200));
+// v0.9.6 human order flow: price short -> order? -> name -> address -> phone -> total+delivery -> confirm
+await call("PUT", "/api/setup/agent", { currency: "BDT", deliveryFee: 100, delivery: "Dhaka 100, Gazipur/Tongi 150", payment: "Cash on delivery" }, client);
+await call("POST", "/api/setup/products", { name: "Beef Bone-In", price: 899, unit: "kg", description: "Bone-in curry cut" }, client);
+const ofHist = [];
+async function ofStep(message) {
+  const r = await call("POST", "/api/ai/test-reply", { message, history: ofHist }, client);
+  ofHist.push({ from: "customer", text: message }, { from: "ai", text: r.data.reply.text });
+  return r;
+}
+const of1 = await ofStep("Beef Bone-In 2kg price koto?");
+check("order flow price short + ask order", of1.data.decision === "order_price" && of1.data.reply.text.includes("899") && of1.data.reply.text.includes("1,798") && /order korte chan/i.test(of1.data.reply.text) && of1.data.reply.text.length < 120, of1.data.reply.text);
+const of2 = await ofStep("ji, nibo");
+check("order flow yes asks name only", /nam ta bolun/i.test(of2.data.reply.text) && !/address|phone/i.test(of2.data.reply.text), of2.data.reply.text);
+const of3 = await ofStep("Rahim Uddin");
+check("order flow name then address only", /delivery address/i.test(of3.data.reply.text) && !/phone/i.test(of3.data.reply.text), of3.data.reply.text);
+const of4 = await ofStep("House 5, Road 2, Uttara, Dhaka");
+check("order flow address then phone only", /phone number/i.test(of4.data.reply.text), of4.data.reply.text);
+const of5 = await ofStep("01712345678");
+check("order flow total with delivery", of5.data.reply.text.includes("1,798") && of5.data.reply.text.includes("100") && of5.data.reply.text.includes("1,898") && /confirm korte yes/i.test(of5.data.reply.text), of5.data.reply.text);
+const of6 = await ofStep("yes");
+check("order flow confirm creates order", of6.data.decision === "order_confirmed" && /order confirm hoyeche/i.test(of6.data.reply.text) && /ORD-/.test(of6.data.reply.text), of6.data.reply.text);
+const ordersAfter = await call("GET", "/api/orders", null, client);
+check("chat order saved with total", ordersAfter.data.orders.some(o => o.total === 1898 && o.name === "Rahim Uddin" && o.phone === "01712345678"), JSON.stringify(ordersAfter.data.orders).slice(0, 240));
+const ofEn = await call("POST", "/api/ai/test-reply", { message: "Beef Bone-In price?" }, client);
+check("order flow english price", /would you like to order/i.test(ofEn.data.reply.text) && ofEn.data.reply.text.includes("899"), ofEn.data.reply.text);
+const ofBn = await call("POST", "/api/ai/test-reply", { message: "Beef Bone-In \u09a6\u09be\u09ae \u0995\u09a4?" }, client);
+check("order flow bangla price", ofBn.data.reply.language === "bangla" && ofBn.data.reply.text.includes("899"), ofBn.data.reply.text);
 // website chat widget
 const setup = await call("GET", "/api/setup", null, client);
 const wkey = setup.data.widget.key;
