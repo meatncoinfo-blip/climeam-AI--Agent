@@ -618,7 +618,7 @@
     if(cacheable&&win.__apiCache[cacheKey]&&Date.now()-win.__apiCache[cacheKey].at<20000)return Promise.resolve(win.__apiCache[cacheKey].data);
     if(cacheable&&win.__apiFlight[cacheKey])return win.__apiFlight[cacheKey]; var ctl=window.AbortController?new AbortController():null; var timer=ctl?setTimeout(function(){ctl.abort();},timeout):null; var tok=''; try{tok=win.localStorage.getItem('climeam.session')||'';}catch(e){} var hd=body?{'Content-Type':'application/json'}:{}; if(tok)hd.Authorization='Bearer '+tok; var flight=fetch(base+path, { method: method, credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined, signal: ctl?ctl.signal:undefined })
       .catch(function () { if(timer)clearTimeout(timer); throw { status: 0, message: 'This is taking too long. Check your internet, then tap Try again.' }; })
-      .then(function (r) { if(timer)clearTimeout(timer); checkVersion(r); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){clearStoredToken(tok);} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){var changed=storedToken()!==d.sessionToken;try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} if(changed){win.__authGen=(win.__authGen||0)+1;win.__homePromise=null;win.__apiCache={};}} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){clearStoredToken(tok);} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
+      .then(function (r) { if(timer)clearTimeout(timer); if(!/^\/api\/(auth\/login|admin\/recover|admin\/bootstrap)$/.test(path)) checkVersion(r); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){clearStoredToken(tok);} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){var changed=storedToken()!==d.sessionToken;try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} if(changed){win.__authGen=(win.__authGen||0)+1;win.__homePromise=null;win.__apiCache={};}} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){clearStoredToken(tok);} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
     if(cacheable){win.__apiFlight[cacheKey]=flight; flight.then(function(){delete win.__apiFlight[cacheKey];},function(){delete win.__apiFlight[cacheKey];});}
     return flight;
   }
@@ -645,12 +645,12 @@
       e.preventDefault(); if (btn.disabled) return;
       msg.textContent = ''; f.querySelectorAll('.field-error').forEach(function (x) { x.textContent = ''; }); f.querySelectorAll('[aria-invalid]').forEach(function (x) { x.removeAttribute('aria-invalid'); });
       var data = {}; new FormData(f).forEach(function (v, k) { data[k] = v; }); f.querySelectorAll('input[type=checkbox][name]').forEach(function (x) { data[x.name] = x.checked; });
-      btn.disabled = true; f.setAttribute('aria-busy', 'true');
+      btn.disabled = true; var label = btn.textContent; btn.textContent = 'Please wait...'; f.setAttribute('aria-busy', 'true');
       Promise.resolve().then(function () { return submit(data, f); }).catch(function (er) {
         er = explain(er); var first = null;
         Object.keys(er.fields || {}).forEach(function (k) { var i = f.elements[k]; if (!i || !i.id) return; i.setAttribute('aria-invalid', 'true'); f.querySelector('#' + i.id + 'e').textContent = er.fields[k]; first = first || i; });
         if (first) first.focus(); else msg.textContent = er.message;
-      }).then(function () { btn.disabled = false; f.removeAttribute('aria-busy'); });
+      }).then(function () { btn.disabled = false; btn.textContent = label; f.removeAttribute('aria-busy'); });
     } }, items, msg, h('div', { class: 'form-end' }, btn));
     return f;
   }
@@ -1222,10 +1222,15 @@
     return A.raw('PATCH', '/api/account/preferences', change).then(function (d) { Object.assign(A.me.preferences = A.me.preferences || {}, d.preferences); return true; });
   }
   function saved(ok) { A.toast(ok ? 'Saved to your account.' : 'Saved on this device only.'); }
-  function enter() {
-    return A.refresh().then(function () {
-      if (!A.me.signedIn) return new Promise(function (r) { setTimeout(r, 350); }).then(function () { return A.refresh(true); });
-    }).then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Sign-in did not stick. Please sign in again.', fields: {} }; return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+  function enter(r) {
+    // Login/recovery now return the signed-in user in the same response.
+    // Go straight to the dashboard: a second slow auth/me check must never
+    // strand a correct password on the sign-in page (v0.8.4 bug).
+    if (r && r.signedIn && r.user) { A.me = r; A.authReady = true; A.online = true; }
+    var ready = (r && r.signedIn && r.user) ? Promise.resolve() : A.refresh().then(function () {
+      if (!A.me.signedIn) return new Promise(function (res) { setTimeout(res, 350); }).then(function () { return A.refresh(true); });
+    });
+    return ready.then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Password accepted but dashboard did not open. Tap Sign in again, or reload this page.', fields: {} }; A.toast('Signed in. Opening dashboard...'); return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
 
@@ -1251,7 +1256,7 @@
         h('p', { class: 'small' }, 'Read the ', h('a', { href: '#/policies/terms' }, 'terms'), ' and the ', h('a', { href: '#/policies/privacy' }, 'privacy policy'), '.'), h('p', {}, 'Already have an account? ', h('a', { href: '#/signin' }, 'Sign in'))]);
     }
     authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
-      form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(); }); }),
+      form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(r); }); }),
       h('p', { class: 'small' }, staff ? 'Forgot your password? Ask Muse to reset it for you. No setup token needed from you.' : 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
       staff && h('div', { id: 'adminBootstrap' }, h('p', { class: 'small' }, 'Checking first-time admin setup...'))]);
     if (staff) A.raw('GET', '/api/admin/bootstrap/status').then(function (st) {
@@ -2175,11 +2180,11 @@
   if (/^#\/c\//.test(win.location.hash)) return A.render();
   try { if (win.localStorage.getItem('climeam.session') && /^#\/app(\/|$)/.test(win.location.hash || '#/app/home')) win.__homePromise = A.raw('GET', '/api/client/home').catch(function () { return null; }); } catch (e) {}
 
-  function typing() {
-    var inputs = document.querySelectorAll('#authBox input');
-    for (var i = 0; i < inputs.length; i++) if (inputs[i].value) return true;
-    return false;
-  }
+  // Only real typing blocks the auto-redirect. Vault/password-manager
+  // autofill also fills the fields, and treating that as typing stranded
+  // signed-in admins on the sign-in page forever (v0.8.4 bug).
+  document.addEventListener('input', function (e) { if (e.target && e.target.closest && e.target.closest('#authBox')) win.__authTyped = true; });
+  function typing() { return Boolean(win.__authTyped); }
 
   if (win.ADMIN_PAGE && !link) {
     // Admin must never sit on a white splash. Show sign-in at once (or the

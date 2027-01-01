@@ -31,10 +31,15 @@
     return A.raw('PATCH', '/api/account/preferences', change).then(function (d) { Object.assign(A.me.preferences = A.me.preferences || {}, d.preferences); return true; });
   }
   function saved(ok) { A.toast(ok ? 'Saved to your account.' : 'Saved on this device only.'); }
-  function enter() {
-    return A.refresh().then(function () {
-      if (!A.me.signedIn) return new Promise(function (r) { setTimeout(r, 350); }).then(function () { return A.refresh(true); });
-    }).then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Sign-in did not stick. Please sign in again.', fields: {} }; return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+  function enter(r) {
+    // Login/recovery now return the signed-in user in the same response.
+    // Go straight to the dashboard: a second slow auth/me check must never
+    // strand a correct password on the sign-in page (v0.8.4 bug).
+    if (r && r.signedIn && r.user) { A.me = r; A.authReady = true; A.online = true; }
+    var ready = (r && r.signedIn && r.user) ? Promise.resolve() : A.refresh().then(function () {
+      if (!A.me.signedIn) return new Promise(function (res) { setTimeout(res, 350); }).then(function () { return A.refresh(true); });
+    });
+    return ready.then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Password accepted but dashboard did not open. Tap Sign in again, or reload this page.', fields: {} }; A.toast('Signed in. Opening dashboard...'); return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
 
@@ -60,7 +65,7 @@
         h('p', { class: 'small' }, 'Read the ', h('a', { href: '#/policies/terms' }, 'terms'), ' and the ', h('a', { href: '#/policies/privacy' }, 'privacy policy'), '.'), h('p', {}, 'Already have an account? ', h('a', { href: '#/signin' }, 'Sign in'))]);
     }
     authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
-      form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(); }); }),
+      form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(r); }); }),
       h('p', { class: 'small' }, staff ? 'Forgot your password? Ask Muse to reset it for you. No setup token needed from you.' : 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
       staff && h('div', { id: 'adminBootstrap' }, h('p', { class: 'small' }, 'Checking first-time admin setup...'))]);
     if (staff) A.raw('GET', '/api/admin/bootstrap/status').then(function (st) {

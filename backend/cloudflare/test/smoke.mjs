@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.4-cloudflare-session-dashboard-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.5-cloudflare-login-redirect-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -24,7 +24,7 @@ if (boot.data.sessionToken) {
   check("bootstrap closed after first admin", again.status === 409 && again.data.error === "admin_exists", again.status + " " + JSON.stringify(again.data));
 }
 const adminLogin = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });
-check("admin login", Boolean(adminLogin.data.sessionToken), JSON.stringify(adminLogin.data));
+check("admin login returns user for instant redirect", Boolean(adminLogin.data.sessionToken) && adminLogin.data.signedIn && adminLogin.data.user.isCompanyAdmin, JSON.stringify(adminLogin.data).slice(0,200));
 const admin = adminLogin.data.sessionToken;
 const me = await call("GET", "/api/auth/me", null, admin);
 check("admin me", me.data.signedIn && me.data.user.isCompanyAdmin, JSON.stringify(me.data).slice(0, 200));

@@ -25,11 +25,11 @@
   if (/^#\/c\//.test(win.location.hash)) return A.render();
   try { if (win.localStorage.getItem('climeam.session') && /^#\/app(\/|$)/.test(win.location.hash || '#/app/home')) win.__homePromise = A.raw('GET', '/api/client/home').catch(function () { return null; }); } catch (e) {}
 
-  function typing() {
-    var inputs = document.querySelectorAll('#authBox input');
-    for (var i = 0; i < inputs.length; i++) if (inputs[i].value) return true;
-    return false;
-  }
+  // Only real typing blocks the auto-redirect. Vault/password-manager
+  // autofill also fills the fields, and treating that as typing stranded
+  // signed-in admins on the sign-in page forever (v0.8.4 bug).
+  document.addEventListener('input', function (e) { if (e.target && e.target.closest && e.target.closest('#authBox')) win.__authTyped = true; });
+  function typing() { return Boolean(win.__authTyped); }
 
   if (win.ADMIN_PAGE && !link) {
     // Admin must never sit on a white splash. Show sign-in at once (or the

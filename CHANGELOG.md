@@ -1,3 +1,9 @@
+## 0.8.5 - Fix stuck on sign-in after correct password
+
+- Login, owner recovery and first-admin creation return the signed-in user in the same response; the page opens the dashboard at once without a second slow auth check.
+- Vault/password-manager autofill no longer blocks the signed-in redirect (only real typing does).
+- Version-mismatch reload no longer interrupts a login submit; forms show Please wait.
+
 ## 0.8.4 - Fix session cleared by auth timeout, dashboard render guard
 
 - Auth check timeout/network error no longer deletes a just-reset/login session; it retries once and keeps token. This was leaving dashboard loading/sign-in loop when auth/me was slow.

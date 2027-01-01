@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.8.4-cloudflare-session-dashboard-fix";
+export const VERSION = "0.8.5-cloudflare-login-redirect-fix";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -302,6 +302,12 @@ async function loadCtx(db,req){
     preferences:J(r.preferences,null),
     firstPassword:r.temporary_password_until&&new Date(r.temporary_password_until)>new Date()?{email:r.email}:null,
   };
+}
+async function mePayload(db,userId,token,workspaceId){
+  const u=await one(db,"SELECT id,email,full_name,is_company_admin,mfa_enabled_at,temporary_password_until,preferences FROM users WHERE id=?",userId);
+  const mem=await all(db,"SELECT m.workspace_id AS id,m.role,w.business_name AS name,w.plan_key AS plan,w.status,w.subdomain FROM members m JOIN workspaces w ON w.id=m.workspace_id WHERE m.user_id=? ORDER BY w.business_name",userId);
+  const active=mem.find(m=>m.id===workspaceId)||mem[0];
+  return {signedIn:true,sessionToken:token,firstPassword:u.temporary_password_until&&new Date(u.temporary_password_until)>new Date()?{email:u.email}:null,user:{id:u.id,email:u.email,name:u.full_name,isCompanyAdmin:Boolean(u.is_company_admin),mfaEnabled:Boolean(u.mfa_enabled_at),mfaVerified:true},workspaces:mem,workspaceId:active?.id||null,role:active?.role||null,visit:null,adminNeedsMfa:false,preferences:J(u.preferences,null)};
 }
 function requireUser(ctx){ if(!ctx.user) err(401,"sign_in_required","Please sign in."); }
 function requireAdmin(ctx){ requireUser(ctx); if(!ctx.user.isCompanyAdmin) err(403,"company_admin_only","Only Climeam staff can open this."); }
@@ -655,7 +661,7 @@ async function handleInner(req,env){
       const {userId,workspaceId}=await makeAccount({mail,pw,name,business,industry:industryOf(body.industry),zone:zoneOf(body.timezone)});
       await succeeded(db,attemptId);
       const token=await startSession(db,req,userId,workspaceId);
-      return json({ok:true,workspaceId,sessionToken:token},201,{"Set-Cookie":cookieHeader(token)});
+      return json({ok:true,workspaceId,...await mePayload(db,userId,token,workspaceId)},201,{"Set-Cookie":cookieHeader(token)});
     }
     if(path==="/api/auth/trial"&&method==="POST"){
       if(body.website) return json({ok:true,emailed:false});
@@ -680,7 +686,7 @@ async function handleInner(req,env){
       if(mfaPending) await run(db,"UPDATE sessions SET mfa_pending=1 WHERE token_hash=?",await sha256hex(token));
       await run(db,"UPDATE users SET last_login_at=? WHERE id=?",nowIso(),u.id);
       await audit(db,{user:{id:u.id}},"login");
-      return json({ok:true,sessionToken:token,mfaRequired:mfaPending},200,{"Set-Cookie":cookieHeader(token)});
+      return json({ok:true,mfaRequired:mfaPending,...(mfaPending?{sessionToken:token}:await mePayload(db,u.id,token,mem?.workspace_id||null))},200,{"Set-Cookie":cookieHeader(token)});
     }
     if(path==="/api/admin/bootstrap/status"&&method==="GET"){
       const [n,owner]=await Promise.all([
@@ -715,7 +721,7 @@ async function handleInner(req,env){
       const made=await seedWorkspaces({user:{id:userId}});
       const mem=await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId);
       const token=await startSession(db,req,userId,mem?.workspace_id||null);
-      return json({ok:true,userId,adminEmail:mail,sessionToken:token,seeded:made,recoverySecretStillSet:true,next:"Admin password reset and signed in. Delete OWNER_RECOVERY_SECRET in Cloudflare and redeploy to close recovery."},200,{"Set-Cookie":cookieHeader(token)});
+      return json({ok:true,userId,adminEmail:mail,seeded:made,recoverySecretStillSet:true,...await mePayload(db,userId,token,mem?.workspace_id||null),next:"Admin password reset and signed in. Delete OWNER_RECOVERY_SECRET in Cloudflare and redeploy to close recovery."},200,{"Set-Cookie":cookieHeader(token)});
     }
     if(path==="/api/admin/bootstrap"&&method==="POST"){
       // No setup token (owner removed it 2026-12-31). Safety instead:
@@ -742,7 +748,7 @@ async function handleInner(req,env){
       // or a stale session, the dashboard hung and the session was lost.
       const mem=await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId);
       const token=await startSession(db,req,userId,mem?.workspace_id||null);
-      return json({ok:true,userId,sessionToken:token,seeded:made,next:"Admin created and signed in."},201,{"Set-Cookie":cookieHeader(token)});
+      return json({ok:true,userId,seeded:made,next:"Admin created and signed in.",...await mePayload(db,userId,token,mem?.workspace_id||null)},201,{"Set-Cookie":cookieHeader(token)});
     }
     // one-time links (password reset / team invite)
     if(path==="/api/auth/link/check"&&method==="POST"){
