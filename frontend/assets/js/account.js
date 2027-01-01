@@ -7,12 +7,22 @@
 
   // ---------- Who is signed in ----------
   A.authReady = false;
-  A.refresh = function () {
+  A.refresh = function (retry) {
+    var gen = win.__authGen || 0, sent = '';
+    try { sent = win.localStorage.getItem('climeam.session') || ''; } catch (e) {}
     var first = win.__homePromise ? win.__homePromise.then(function (h) { if (h && h.me && h.me.signedIn) { A.__home = h; return h.me; } return A.raw('GET', '/api/auth/me'); }).catch(function () { return A.raw('GET', '/api/auth/me'); }) : A.raw('GET', '/api/auth/me');
-    // Never hang the first screen on auth: 4s max, then treat as signed out
-    // and clear any stale local session so sign-in always shows.
+    // Never hang the first screen on auth: 4s max. A slow check that started
+    // before login/reset is stale: ignore it instead of clearing the new
+    // session (the blank-dashboard / lost-login race).
     var timed = Promise.race([first, new Promise(function (_, rej) { setTimeout(function () { rej({ status: 0, message: 'auth_timeout' }); }, 4000); })]);
-    return timed.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; if (!d.signedIn) A.clearSession(); }).catch(function () { A.clearSession(); A.online = false; }).then(function () { A.authReady = true;
+    return timed.then(function (d) {
+      if ((win.__authGen || 0) !== gen) return retry ? null : A.refresh(true);
+      if (typeof d.signedIn !== 'boolean') throw 0;
+      A.me = d; A.online = true; if (!d.signedIn) A.clearSession(sent);
+    }).catch(function () {
+      if ((win.__authGen || 0) !== gen) return retry ? null : A.refresh(true);
+      A.clearSession(sent); A.online = false;
+    }).then(function () { A.authReady = true;
       if (A.me.signedIn && A.me.preferences) { var p = A.me.preferences; win.ClimeamTheme.set({ palette: p.palette, mode: p.colorMode }); if (I.get() !== p.language) return I.set(p.language); }
     });
   };
@@ -22,7 +32,9 @@
   }
   function saved(ok) { A.toast(ok ? 'Saved to your account.' : 'Saved on this device only.'); }
   function enter() {
-    return A.refresh().then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Sign-in did not stick. Please sign in again.', fields: {} }; return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+    return A.refresh().then(function () {
+      if (!A.me.signedIn) return new Promise(function (r) { setTimeout(r, 350); }).then(function () { return A.refresh(true); });
+    }).then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Sign-in did not stick. Please sign in again.', fields: {} }; return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
 

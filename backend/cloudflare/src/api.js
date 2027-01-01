@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.8.1-cloudflare-owner-recovery";
+export const VERSION = "0.8.2-cloudflare-session-cache-fix";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -258,12 +258,15 @@ async function fullView(db,w){
 // ---------- auth context ----------
 const COOKIE="__Host-climeam_session";
 const cookieHeader=(token,maxAge=2592000)=>`${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
-function sessionToken(req){
-  const auth=req.headers.get("authorization")||"";
-  if(auth.startsWith("Bearer ")) return auth.slice(7).trim();
+function sessionTokens(req){
+  const out=[]; const auth=req.headers.get("authorization")||"";
+  if(auth.startsWith("Bearer ")&&auth.slice(7).trim()) out.push(auth.slice(7).trim());
   const m=(req.headers.get("cookie")||"").match(new RegExp(`(?:^|; )${COOKIE}=([^;]+)`));
-  return m?m[1]:null;
+  if(m&&m[1]&&!out.includes(m[1])) out.push(m[1]);
+  return out;
 }
+const sessionToken=(req)=>sessionTokens(req)[0]||null;
+const cookieToken=(req)=>{ const m=(req.headers.get("cookie")||"").match(new RegExp(`(?:^|; )${COOKIE}=([^;]+)`)); return m?m[1]:null; };
 async function startSession(db,req,userId,workspaceId){
   const token=token32(), hash=await sha256hex(token);
   await run(db,"INSERT INTO sessions(id,token_hash,user_id,workspace_id,ip_address,user_agent,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -272,20 +275,27 @@ async function startSession(db,req,userId,workspaceId){
   return token;
 }
 async function loadCtx(db,req){
-  const token=sessionToken(req); if(!token||token.length>100) return {};
-  const hash=await sha256hex(token);
-  const rows=await all(db,`SELECT s.id AS session_id,s.workspace_id,s.visit_workspace_id,s.visit_until,s.mfa_verified_at,
+  // Try Bearer first, then the cookie. A stale localStorage token must not
+  // hide a valid cookie session (that made login look lost after reload).
+  let rows=[], token=null;
+  for(const cand of sessionTokens(req)){
+    if(!cand||cand.length>100) continue;
+    const hash=await sha256hex(cand);
+    rows=await all(db,`SELECT s.id AS session_id,s.workspace_id,s.visit_workspace_id,s.visit_until,s.mfa_verified_at,
       u.id AS user_id,u.email,u.full_name,u.is_company_admin,u.mfa_enabled_at,u.temporary_password_until,u.preferences,
       m.workspace_id AS m_id,m.role,w.business_name AS m_name,w.plan_key AS m_plan,w.status AS m_status,w.subdomain AS m_subdomain
     FROM sessions s JOIN users u ON u.id=s.user_id AND u.disabled_at IS NULL
     LEFT JOIN members m ON m.user_id=u.id LEFT JOIN workspaces w ON w.id=m.workspace_id
     WHERE s.token_hash=? AND s.expires_at>? AND s.mfa_pending=0 ORDER BY w.business_name`,hash,nowIso());
+    if(rows.length){ token=cand; break; }
+  }
   if(!rows.length) return {};
   const r=rows[0];
   const memberships=rows.filter(x=>x.m_id).map(x=>({id:x.m_id,role:x.role,name:x.m_name,plan:x.m_plan,status:x.m_status,subdomain:x.m_subdomain}));
   const visit=r.visit_workspace_id&&r.visit_until&&new Date(r.visit_until)>new Date()?{workspaceId:r.visit_workspace_id,until:r.visit_until}:null;
   const active=memberships.find(m=>m.id===r.workspace_id)||(visit?{id:visit.workspaceId,role:"admin"}:memberships[0]);
   return {
+    authToken:token,
     sessionId:r.session_id,
     user:{id:r.user_id,email:r.email,name:r.full_name,isCompanyAdmin:Boolean(r.is_company_admin),mfaEnabled:Boolean(r.mfa_enabled_at),mfaVerified:Boolean(r.mfa_verified_at)},
     memberships,visit,workspaceId:active?.id||null,role:active?.role||null,
@@ -460,10 +470,10 @@ export async function handle(req,env){
   const method=req.method;
   const origins=(env.APP_ORIGINS||"https://climeamai.meatnco.com,https://climeam-ai-agent.pages.dev").split(",").map(s=>s.trim()).filter(Boolean);
   const cors=()=>{ const o=req.headers.get("origin")||"";
-    const h={"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+    const h={"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Climeam-Version":VERSION};
     if(o&&(origins.includes(o)||o===url.origin||/^https:\/\/[a-z0-9-]+\.climeam-ai-agent\.pages\.dev$/.test(o))){
       h["Access-Control-Allow-Origin"]=o; h["Access-Control-Allow-Credentials"]="true";
-      h["Access-Control-Allow-Headers"]="Content-Type, Authorization, x-chat-token";
+      h["Access-Control-Allow-Headers"]="Content-Type, Authorization, x-chat-token"; h["Access-Control-Expose-Headers"]="X-Climeam-Version";
       h["Access-Control-Allow-Methods"]="GET,POST,PUT,PATCH,DELETE,OPTIONS"; h["Access-Control-Max-Age"]="86400"; h["Vary"]="Origin";
     } return h; };
   const json=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status,headers:{...cors(),...extra}});
@@ -775,8 +785,8 @@ export async function handle(req,env){
 
     const ctx=await loadCtx(db,req);
     if(path==="/api/auth/me"&&method==="GET"){
-      if(!ctx.user) return json({signedIn:false,mfaPending:false,signupOpen:env.ALLOW_SIGNUP!=="false"},200,sessionToken(req)?{"Set-Cookie":cookieHeader("",0)}:{});
-      return json({signedIn:true,firstPassword:ctx.firstPassword||null,user:ctx.user,workspaces:ctx.memberships,workspaceId:ctx.workspaceId,role:ctx.role,visit:ctx.visit||null,adminNeedsMfa:false,preferences:ctx.preferences||null});
+      if(!ctx.user) return json({signedIn:false,mfaPending:false,signupOpen:env.ALLOW_SIGNUP!=="false"},200,sessionTokens(req).length?{"Set-Cookie":cookieHeader("",0)}:{});
+      return json({signedIn:true,sessionToken:ctx.authToken,firstPassword:ctx.firstPassword||null,user:ctx.user,workspaces:ctx.memberships,workspaceId:ctx.workspaceId,role:ctx.role,visit:ctx.visit||null,adminNeedsMfa:false,preferences:ctx.preferences||null},200,{"Set-Cookie":cookieHeader(ctx.authToken)});
     }
     if(path==="/api/auth/first-password"&&method==="POST"){
       requireUser(ctx); const pw=text(body.password||body.newPassword,1,128,"password"); checkPassword(pw,ctx.user.email);
@@ -882,9 +892,8 @@ export async function handle(req,env){
       await audit(db,ctx,"mfa_disabled"); return json({ok:true});
     }
     if(path==="/api/auth/mfa/verify"&&method==="POST"){
-      const token=sessionToken(req); if(!token) err(401,"sign_in_required","Please sign in.");
-      const hash=await sha256hex(token);
-      const s=await one(db,"SELECT * FROM sessions WHERE token_hash=? AND expires_at>?",hash,nowIso());
+      let token=null,s=null;
+      for(const cand of sessionTokens(req)){ const row=await one(db,"SELECT * FROM sessions WHERE token_hash=? AND expires_at>?",await sha256hex(cand),nowIso()); if(row){ token=cand; s=row; break; } }
       if(!s) err(401,"sign_in_required","Please sign in.");
       const u=await one(db,"SELECT * FROM users WHERE id=?",s.user_id);
       let ok=u?.mfa_secret?await totpOk(u.mfa_secret,body.code):false;
@@ -894,7 +903,7 @@ export async function handle(req,env){
       }
       if(!ok) err(400,"invalid_code","Code is not correct.");
       await run(db,"UPDATE sessions SET mfa_pending=0,mfa_verified_at=? WHERE id=?",nowIso(),s.id);
-      return json({ok:true,sessionToken:token});
+      return json({ok:true,sessionToken:token},200,{"Set-Cookie":cookieHeader(token)});
     }
 
     // ---- company admin ----

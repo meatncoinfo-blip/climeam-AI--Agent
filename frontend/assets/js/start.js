@@ -1,6 +1,14 @@
 /* The last file: decides which page opens first. */
 (function (win) {
   var A = win.App, path = win.location.pathname.replace(/\/$/, '');
+  // One canonical home for the session. Cookies/localStorage are per-host, so
+  // signing in on the production pages.dev alias looked signed out on the
+  // custom domain (and the other way round). Unique preview deployments
+  // (<hash>.climeam-ai-agent.pages.dev) are left alone for testing.
+  if (win.location.hostname === 'climeam-ai-agent.pages.dev' && !/[?&]preview=1(?:&|$)/.test(win.location.search)) {
+    win.location.replace('https://climeamai.meatnco.com' + win.location.pathname + win.location.search + win.location.hash);
+    return;
+  }
   win.ADMIN_PAGE = path === '/admin' || path === '/admin.html';
   document.getElementById('skip').addEventListener('click', function (e) { e.preventDefault(); document.getElementById('main').focus(); });
 

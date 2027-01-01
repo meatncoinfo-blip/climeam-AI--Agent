@@ -1,3 +1,10 @@
+## 0.8.2 - Fix blank dashboard splash, custom-domain cache mismatch, session persist
+
+- Root cause 1 (cache/version mismatch): v0.8.1 shipped HTML still pointing at bundle.js?v=0.8.0 while assets are immutable for a year, so browsers that had visited v0.8.0 kept running the old JS against the new API; the custom domain and pages.dev could show different versions. HTML now carries a climeam-version meta, bundle/css/theme URLs are stamped with version + content hash by build-frontend.mjs (which fails if VERSION and api VERSION disagree), HTML/admin shell are no-store, API responses carry X-Climeam-Version, and the frontend reloads once with a fresh URL if API and page versions differ. A 6s watchdog replaces a stuck splash with a reload/sign-in link, and route render errors show a recovery panel instead of a blank splash.
+- Root cause 2 (session lost): a stale localStorage Bearer token hid a valid cookie session and /api/auth/me cleared the cookie; also a slow auth check started before login/reset could finish after and clear the new session. Server now tries Bearer then cookie, auth/me returns and re-sets the working session token, MFA verify accepts either, and the frontend guards token clearing by token identity + auth generation, with one retry in enter().
+- Canonical domain: production alias climeam-ai-agent.pages.dev redirects to https://climeamai.meatnco.com preserving path/hash (unique preview deployments and ?preview=1 are left alone), because cookies/localStorage are per-host and signing in on one host looked signed out on the other.
+- Tests: local D1/SQLite mock + mock Workers AI, recovery on 62 passed 0 failed, recovery off 57 passed 0 failed (new: version header, stale Bearer + valid cookie). Worker shell checks for custom domain, pages.dev and preview host: 9 passed 0 failed. Syntax checks pass.
+
 ## 0.8.1 - Owner admin password recovery, no token burden on owner
 
 - Live check 2027-01-01: admin saad@climeam.com exists (bootstrap status adminExists true), wrong password correctly returns 401, but owner could not sign in with the password they had. Email sending is still not connected, so an emailed reset link cannot work yet.

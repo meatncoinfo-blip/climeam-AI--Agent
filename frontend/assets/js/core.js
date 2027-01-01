@@ -34,6 +34,22 @@
   }
 
   // ---------- Server ----------
+  function storedToken() { try { return win.localStorage.getItem('climeam.session') || ''; } catch (e) { return ''; } }
+  function clearStoredToken(sent) { // an old request must never delete a newer login
+    if (sent !== undefined && storedToken() !== sent) return false;
+    try { win.localStorage.removeItem('climeam.session'); } catch (e) {}
+    win.__authGen = (win.__authGen || 0) + 1; win.__homePromise = null; win.__apiCache = {}; return true;
+  }
+  function checkVersion(r) {
+    try {
+      var meta = doc.querySelector('meta[name="climeam-version"]'), mine = meta && meta.content, theirs = r.headers.get('x-climeam-version');
+      if (!mine || !theirs || mine === theirs) return;
+      var key = 'climeam.reload.' + theirs;
+      if (win.sessionStorage.getItem(key)) return; win.sessionStorage.setItem(key, '1');
+      var u = new URL(win.location.href); u.searchParams.set('v', theirs.split('-')[0]);
+      win.location.replace(u.pathname + u.search + u.hash);
+    } catch (e) {}
+  }
   function raw(method, path, body) {
     // The one-file demo (scripts/build-demo.js) has no server behind it, so it does not try to call one.
     if (win.CLIMEAM_OFFLINE) return path === '/api/auth/me' ? Promise.resolve({ offline: true }) : Promise.reject({ status: 0, message: 'This demo file has no server, so nothing was sent.', fields: {} });
@@ -42,7 +58,7 @@
     if(cacheable&&win.__apiCache[cacheKey]&&Date.now()-win.__apiCache[cacheKey].at<20000)return Promise.resolve(win.__apiCache[cacheKey].data);
     if(cacheable&&win.__apiFlight[cacheKey])return win.__apiFlight[cacheKey]; var ctl=window.AbortController?new AbortController():null; var timer=ctl?setTimeout(function(){ctl.abort();},timeout):null; var tok=''; try{tok=win.localStorage.getItem('climeam.session')||'';}catch(e){} var hd=body?{'Content-Type':'application/json'}:{}; if(tok)hd.Authorization='Bearer '+tok; var flight=fetch(base+path, { method: method, credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined, signal: ctl?ctl.signal:undefined })
       .catch(function () { throw { status: 0, message: 'No connection. Please check your internet and try again.' }; })
-      .then(function (r) { if(timer)clearTimeout(timer); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){try{win.localStorage.removeItem('climeam.session');}catch(e){} win.__homePromise=null; win.__apiCache={};} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} win.__homePromise=null; win.__apiCache={};} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){try{win.localStorage.removeItem('climeam.session');}catch(e){} win.__homePromise=null;} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
+      .then(function (r) { if(timer)clearTimeout(timer); checkVersion(r); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){clearStoredToken(tok);} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){var changed=storedToken()!==d.sessionToken;try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} if(changed){win.__authGen=(win.__authGen||0)+1;win.__homePromise=null;win.__apiCache={};}} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){clearStoredToken(tok);} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
     if(cacheable){win.__apiFlight[cacheKey]=flight; flight.then(function(){delete win.__apiFlight[cacheKey];},function(){delete win.__apiFlight[cacheKey];});}
     return flight;
   }
@@ -145,13 +161,13 @@
   function render(keep) {
     var path = (win.location.hash || '#/').replace(/^#/, '').split('?')[0] || '/';
     if (path[0] !== '/') return; // the skip link
-    for (var i = 0; i < routes.length; i++) { var m = routes[i][0].exec(path); if (m) { if (keep !== true) { closeSheets(); win.scrollTo(0, 0); } routes[i][1].apply(null, m.slice(1)); if (keep !== true && render.done) { var f = doc.querySelector('#main h1'); if (f) { f.tabIndex = -1; f.focus({ preventScroll: true }); } } render.done = true; return; } }
+    for (var i = 0; i < routes.length; i++) { var m = routes[i][0].exec(path); if (m) { if (keep !== true) { closeSheets(); win.scrollTo(0, 0); } try { routes[i][1].apply(null, m.slice(1)); } catch (e) { console.error(e); show('Something went wrong', [h('section', { class: 'band' }, h('h1', {}, 'This page could not open'), h('p', { class: 'lead' }, 'Your sign-in is saved. Reload the fresh version, or go to sign in.'), h('div', { class: 'row' }, btn('Reload fresh version', function () { var u = new URL(win.location.href); u.searchParams.set('v', Date.now()); win.location.replace(u.pathname + u.search + u.hash); }), btn('Go to sign in', win.ADMIN_PAGE ? '#/signin' : '#/signin', 'quiet')))]); } if (keep !== true && render.done) { var f = doc.querySelector('#main h1'); if (f) { f.tabIndex = -1; f.focus({ preventScroll: true }); } } render.done = true; return; } }
     A.notFound();
   }
   function show(title, nodes, cls) { var m = doc.getElementById('main'); m.className = cls || ''; m.dataset.path = win.location.hash || '#/'; m.replaceChildren.apply(m, [].concat(nodes).flat(3).filter(Boolean)); doc.title = (title ? I.t(title) + ' | ' : '') + 'Climeam AI Agent & CRM'; }
   win.addEventListener('hashchange', function () { render(); });
   win.addEventListener('error', function () { toast('Something went wrong. Please try again.'); });
 
-  A.clearSession = function () { try { win.localStorage.removeItem('climeam.session'); } catch (e) {} win.__homePromise = null; win.__apiCache = {}; win.__apiFlight = {}; A.me = { signedIn: false }; };
+  A.clearSession = function (sent) { if (sent !== undefined && storedToken() !== sent) return false; clearStoredToken(); win.__apiFlight = {}; A.me = { signedIn: false }; return true; };
   Object.assign(A, { h: h, own: own, icon: icon, raw: raw, api: api, get: get, field: field, form: form, clean: clean, bad: bad, btn: btn, mini: mini, card: card, empty: empty, note: note, later: later, badge: badge, table: table, facts: facts, stats: stats, meter: meter, toggle: toggle, tabs: tabs, toast: toast, copy: copy, copyBox: copyBox, sheet: sheet, closeSheets: closeSheets, ask: ask, when: when, day: day, ago: ago, usd: usd, money: money, route: route, go: go, render: render, show: show, explain: explain });
 })(window);

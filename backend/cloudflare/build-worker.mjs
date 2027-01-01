@@ -42,7 +42,8 @@ export default {
         const headers = new Headers(shell.headers);
         headers.delete("location");
         headers.set("content-type", "text/html; charset=utf-8");
-        headers.set("cache-control", "no-cache");
+        headers.set("cache-control", "no-store, must-revalidate");
+        headers.set("x-climeam-version", VERSION);
         return new Response(request.method === "HEAD" ? null : shell.body, { status: 200, headers });
       }
       return handle(request, env);

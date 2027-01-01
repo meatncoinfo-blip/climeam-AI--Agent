@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.1-cloudflare-owner-recovery" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.2-cloudflare-session-cache-fix" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -30,6 +30,9 @@ const me = await call("GET", "/api/auth/me", null, admin);
 check("admin me", me.data.signedIn && me.data.user.isCompanyAdmin, JSON.stringify(me.data).slice(0, 200));
 const staleMe = await call("GET", "/api/auth/me", null, "stale-invalid-token");
 check("stale session signed out + cookie cleared", staleMe.data.signedIn === false && (staleMe.headers.get("set-cookie") || "").includes("Max-Age=0"), JSON.stringify(staleMe.data));
+check("version header matches health", health.headers.get("x-climeam-version") === health.data.version, health.headers.get("x-climeam-version") || "none");
+const cookieFallback = await call("GET", "/api/auth/me", null, "stale-invalid-token", { Cookie: "__Host-climeam_session=" + admin });
+check("stale bearer does not hide valid cookie", cookieFallback.data.signedIn && cookieFallback.data.user.isCompanyAdmin && cookieFallback.data.sessionToken === admin, JSON.stringify(cookieFallback.data).slice(0,200));
 const freshMe = await call("GET", "/api/auth/me");
 check("fresh no-session signed out", freshMe.data.signedIn === false, JSON.stringify(freshMe.data));
 const staleDash = await call("GET", "/api/admin/dashboard", null, "stale-invalid-token");
