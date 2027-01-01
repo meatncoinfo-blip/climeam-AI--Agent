@@ -1,3 +1,8 @@
+## 0.9.1 - Instagram connect fix
+- Instagram OAuth now requests full Page messaging scopes (pages_manage_metadata, pages_read_engagement, pages_messaging) that were missing, so Page webhook subscribe no longer silently fails.
+- One Meta consent connects both Facebook Page and linked Instagram; auth_type=rerequest forces asset/permission selection again.
+- Page discovery paginated + Business Manager owned/client Pages + connected_instagram_account + per-Page IG lookup. Subscribe errors saved on channel instead of hidden.
+
 ## 0.9.0 - Full admin manage per client
 - Why owner could not manage: server customers page was read-only list; Open went to SPA. Backend service/credit/plan routes existed but no manage screen.
 - Customers list now has Manage button per client -> /admin/customer/<id> server page, no SPA/loading.

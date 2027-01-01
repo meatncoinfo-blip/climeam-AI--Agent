@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.9.0-cloudflare-admin-manage-customer";
+export const VERSION = "0.9.1-cloudflare-instagram-connect-fix";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -13,10 +13,14 @@ const PLANS = {
 };
 const SERVICE_KEYS = [...new Set(Object.values(PLANS).flatMap(p=>p.services).concat(["website_chat","basic_reports"]))];
 const TRIAL_SERVICES = ["website_chat","booking","orders"];
+// Facebook + Instagram use ONE Meta consent with the full messaging scope set.
+// Instagram was missing pages_manage_metadata/pages_read_engagement/pages_messaging,
+// so its Page webhook subscribe silently failed while Facebook worked.
+const META_PAGE_SCOPES="pages_show_list,pages_read_engagement,pages_manage_metadata,pages_messaging,instagram_basic,instagram_manage_messages,business_management";
 const META_SCOPES = {
   whatsapp:"whatsapp_business_management,whatsapp_business_messaging,business_management",
-  facebook:"pages_show_list,pages_messaging,pages_manage_metadata,business_management",
-  instagram:"pages_show_list,instagram_basic,instagram_manage_messages,business_management",
+  facebook:META_PAGE_SCOPES,
+  instagram:META_PAGE_SCOPES,
 };
 class HttpError extends Error { constructor(status,code,message,fields){ super(message); this.status=status; this.code=code; this.fields=fields; } }
 const err=(s,c,m,f)=>{ throw new HttpError(s,c,m,f); };
@@ -459,7 +463,7 @@ async function saveMetaChannel(db,env,workspaceId,type,externalId,displayName,to
   const encryptedToken=await encryptToken(env,token);
   const existing=(await docList(db,"channels",workspaceId,20)).find(c=>c.type===type);
   return docPut(db,"channels",workspaceId,{...(existing||{}),type,externalId:String(externalId),displayName:displayName||null,
-    status:"connected",config:{...extra,encryptedToken,connectedAt:nowIso(),tokenHint:"encrypted server side"},error:null});
+    status:"connected",config:{...extra,encryptedToken,connectedAt:nowIso(),tokenHint:"encrypted server side"},error:extra.subscribeError||null});
 }
 async function decryptToken(env,enc){
   if(!enc?.data||!enc?.iv) err(503,"meta_setup_required","Channel token is missing. Connect the channel again.");
@@ -542,7 +546,7 @@ async function handleInner(req,env){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.0. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.1. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -1916,7 +1920,7 @@ async function handleInner(req,env){
       channels.push({type:"website",name:"Website chat",allowed:allowed("website_chat")||w.status==="trial",
         status:w.data.widget.enabled?"connected":"not_connected",externalId:w.data.widget.key,account:w.business_name,error:null});
       return json({server:{meta:true,appId:metaAppId(env),oauthReady:metaOauthReady(env),webhookReady:metaWebhookReady(env),
-        webhookUrl:base+"/webhooks/meta",redirectUri:base+"/api/channels/meta/callback",
+        webhookUrl:base+"/webhooks/meta",redirectUri:base+"/api/channels/meta/callback",metaScopes:META_SCOPES,
         privacyUrl:base+"/privacy.html",dataDeletionUrl:base+"/data-deletion.html"},channels});
     }
     if(path==="/api/channels/meta/start"&&method==="POST"){
@@ -1933,7 +1937,7 @@ async function handleInner(req,env){
         uid(),await sha256hex(state),wid,ctx.user.id,channel,new Date(Date.now()+15*60000).toISOString(),nowIso());
       const authUrl="https://www.facebook.com/"+(env.META_GRAPH_VERSION||"v23.0")+"/dialog/oauth?"+new URLSearchParams({
         client_id:metaAppId(env),redirect_uri:base+"/api/channels/meta/callback",state,
-        scope:META_SCOPES[channel],response_type:"code"}).toString();
+        scope:META_SCOPES[channel],response_type:"code",auth_type:"rerequest"}).toString();
       return json({ok:true,authUrl});
     }
     if(path==="/api/channels/meta/callback"&&method==="GET"){
@@ -1966,24 +1970,36 @@ async function handleInner(req,env){
             found.phone.verified_name||found.phone.display_phone_number||found.waba.name,userToken,
             {wabaId:found.waba.id,phoneNumber:found.phone.display_phone_number||null});
         }else{
-          const accounts=await graph(env,"/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}",userToken);
-          const pages=accounts.data||[];
-          if(st.channel==="facebook"){
-            const page=pages[0]; if(!page) throw new Error("No Facebook Page found in this Meta account.");
-            await graph(env,`/${page.id}/subscribed_apps`,page.access_token,{method:"POST",
-              headers:{"Content-Type":"application/x-www-form-urlencoded"},
-              body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks,message_deliveries,message_reads"})}).catch(()=>{});
-            await saveMetaChannel(db,env,st.workspace_id,"facebook",page.id,page.name,page.access_token,{pageId:page.id});
-          }else{
-            const page=pages.find(p=>p.instagram_business_account);
-            if(!page) throw new Error("No Instagram business account linked to a Facebook Page was found.");
-            await graph(env,`/${page.id}/subscribed_apps`,page.access_token,{method:"POST",
-              headers:{"Content-Type":"application/x-www-form-urlencoded"},
-              body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks"})}).catch(()=>{});
-            await saveMetaChannel(db,env,st.workspace_id,"instagram",page.instagram_business_account.id,
-              page.instagram_business_account.username||page.name,page.access_token,
-              {pageId:page.id,instagramId:page.instagram_business_account.id});
+          // Discover every Page the consent granted (paginated), plus Business
+          // Manager owned/client Pages, and both IG link field names.
+          const igOf=(pg)=>pg?.instagram_business_account||pg?.connected_instagram_account||null;
+          let pages=[]; let next="/me/accounts?limit=100&fields=id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}";
+          for(let i=0;i<5&&next;i++){ const acc=await graph(env,next,userToken); pages.push(...(acc.data||[]));
+            const nxt=acc.paging?.next; if(nxt){ const u=new URL(nxt); u.searchParams.delete("access_token"); next=u.pathname.replace(/^\/v[0-9.]+/,"")+"?"+u.searchParams.toString(); } else next=null; }
+          if(!pages.some(p=>igOf(p))){
+            try{ const biz=await graph(env,"/me/businesses?fields=id,owned_pages{id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}},client_pages{id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}}",userToken);
+              for(const b of biz.data||[]) for(const pg of [...(b.owned_pages?.data||[]),...(b.client_pages?.data||[])])
+                if(pg.access_token&&!pages.some(x=>x.id===pg.id)) pages.push(pg);
+            }catch{}
           }
+          // Direct per-Page lookup if list response omitted the IG link.
+          for(const pg of pages){ if(!igOf(pg)&&pg.access_token){ try{ const onePg=await graph(env,`/${pg.id}?fields=instagram_business_account{id,username},connected_instagram_account{id,username}`,pg.access_token);
+            if(igOf(onePg)) Object.assign(pg,onePg); }catch{} } }
+          const withIg=pages.find(p=>igOf(p));
+          const page=st.channel==="instagram"?withIg:(withIg||pages[0]);
+          if(st.channel==="instagram"&&!page) throw new Error("No Instagram professional account linked to a Facebook Page was found. In Meta, link Instagram to your Facebook Page, select that Page and Instagram account in the Meta popup, then connect again.");
+          if(!page) throw new Error("No Facebook Page found in this Meta account.");
+          let subscribeError=null;
+          try{ await graph(env,`/${page.id}/subscribed_apps`,page.access_token,{method:"POST",
+            headers:{"Content-Type":"application/x-www-form-urlencoded"},
+            body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks,message_deliveries,message_reads"})});
+          }catch(e){ subscribeError="Connected, but Meta webhook subscribe failed: "+String(e.message||e).slice(0,180); }
+          const ig=igOf(page);
+          // One consent connects BOTH: Facebook Page and its linked Instagram.
+          await saveMetaChannel(db,env,st.workspace_id,"facebook",page.id,page.name,page.access_token,{pageId:page.id,subscribeError});
+          if(ig) await saveMetaChannel(db,env,st.workspace_id,"instagram",ig.id,ig.username||page.name,page.access_token,
+            {pageId:page.id,instagramId:ig.id,subscribeError});
+          else if(st.channel==="facebook") await audit(db,{user:{id:st.user_id}},"meta_instagram_not_linked",st.workspace_id,{pageId:page.id});
         }
         await audit(db,{user:{id:st.user_id}},"meta_channel_connected",st.workspace_id,{channel:st.channel});
         return Response.redirect(base+"/#/app/channels?meta=connected&channel="+st.channel,302);
