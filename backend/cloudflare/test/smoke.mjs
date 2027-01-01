@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.8-cloudflare-admin-customers-fast" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.9-cloudflare-admin-server-rendered" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -41,6 +41,9 @@ const seed = await call("POST", "/api/admin/seed", {}, admin);
 check("seed workspaces", seed.data.ok, JSON.stringify(seed.data));
 const dash = await call("GET", "/api/admin/dashboard", null, admin);
 check("admin dashboard", Array.isArray(dash.data.customers) && dash.data.customers.length >= 2, JSON.stringify(dash.data.totals));
+const adminPage = await call("GET", "/admin/customers");
+check("server-rendered admin customers no SPA", adminPage.status===200 && String(adminPage.data).includes("Company Admin") && String(adminPage.data).includes("Customers") && !String(adminPage.data).includes("Loading"), String(adminPage.data).slice(0,200));
+check("server admin shows Meat & Co.", String(adminPage.data).includes("Meat &amp; Co."), String(adminPage.data).slice(0,300));
 const meat = dash.data.customers.find(c => c.workspace.businessName === "Meat & Co.");
 check("Meat & Co. 300 credits", meat && meat.credits.limit === 300 && meat.credits.remaining === 300, JSON.stringify(meat?.credits));
 const premier = dash.data.customers.find(c => c.workspace.businessName === "Premier Pro Demo");

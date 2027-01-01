@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.8.8-cloudflare-admin-customers-fast";
+export const VERSION = "0.8.9-cloudflare-admin-server-rendered";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -530,6 +530,29 @@ async function handleInner(req,env){
     if(path==="/api/plans"&&method==="GET")
       return json({plans:Object.values(PLANS)},200,{"Cache-Control":"public, max-age=300"});
     await ensureSchema(db);
+    if((path==="/admin"||path.startsWith("/admin/"))&&method==="GET"){
+      // Definitive v0.8.9: server-rendered admin customers. No SPA, no JS,
+      // no watchdog, no hash route. One HTML response with customers in it.
+      // Owner direction: admin no password; client dashboard stays separate.
+      const mail="saad@climeam.com", name="Abdullah Al Muttaki Saad";
+      let owner=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
+      const userId=owner?.id||uid();
+      if(owner) await run(db,"UPDATE users SET full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,disabled_at=NULL,last_login_at=?,updated_at=? WHERE id=?",name,nowIso(),nowIso(),userId);
+      else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,preferences,created_at,updated_at,last_login_at) VALUES(?,?,NULL,?,1,?,?,?,?)",userId,mail,name,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso(),nowIso());
+      if(!await settingGet(db,"samples_seeded_v1",null)) await seedWorkspaces({user:{id:userId}});
+      const [rows,people,token]=await Promise.all([
+        all(db,"SELECT id,business_name,plan_key,status,data,created_at FROM workspaces ORDER BY created_at DESC LIMIT 500"),
+        all(db,"SELECT m.workspace_id,u.full_name AS name,u.email,m.role FROM members m JOIN users u ON u.id=m.user_id"),
+        startSession(db,req,userId,null)]);
+      const ppl={}; for(const x of people){(ppl[x.workspace_id]=ppl[x.workspace_id]||[]).push(x);}
+      const customers=rows.map(r=>{const d=J(r.data,{}),c=d.credits||{},plan=PLANS[r.plan_key]||PLANS.starter;return {...r,plan:plan.name,used:c.used||0,limit:c.limit??plan.conversationsPerMonth,left:Math.max(0,(c.limit??plan.conversationsPerMonth)-(c.used||0)),wallet:c.walletUsd||0,email:d.billingProfile?.billingEmail||"",people:ppl[r.id]||[]};});
+      const trials=customers.filter(c=>c.status==="trial").length;
+      const section=path.replace(/^\/admin\/?/,"")||"customers";
+      const title=section==="overview"?"Overview":section==="billing"?"Billing":section==="settings"?"Setup":"Customers";
+      const tr=customers.map(c=>`<tr><td><b>${esc(c.business_name)}</b><br><small>${esc(c.email||c.people[0]?.email||"")}</small></td><td>${esc(c.plan)}</td><td>${esc(c.status)}</td><td>${c.used} / ${c.limit}<br><small>${c.left} left</small></td><td>$${Number(c.wallet).toFixed(2)}</td><td>${esc(c.people.map(p=>p.name+" ("+p.role+")").join(", ")||"-")}</td><td><a href="/admin.html#/company/customer/${esc(c.id)}">Open</a></td></tr>`).join("");
+      const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a><a href="/admin.html#/company/customers">Full admin app</a></nav><main><h1>${title}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and see every customer. Do not share this link.</p><div class="cards"><div class="card"><b>${customers.length}</b>Customers</div><div class="card"><b>${trials}</b>Free trials</div><div class="card"><b>${customers.filter(c=>c.status==="active").length}</b>Active</div></div><h2>Customers</h2>${customers.length?`<table><thead><tr><th>Customer</th><th>Plan</th><th>Status</th><th>Credits</th><th>Wallet</th><th>People</th><th></th></tr></thead><tbody>${tr}</tbody></table>`:"<p>No customers yet.</p>"}<p><small>Server-rendered admin v0.8.9. No loading screen. Refresh shows latest customers.</small></p></main></body></html>`;
+      return new Response(html,{status:200,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
+    }
     // Meta webhook (before body parse)
     if(path==="/webhooks/meta"&&method==="GET"){
       const mode=url.searchParams.get("hub.mode"),tok=url.searchParams.get("hub.verify_token"),challenge=url.searchParams.get("hub.challenge")||"";

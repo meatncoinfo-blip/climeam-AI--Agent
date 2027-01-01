@@ -33,7 +33,8 @@ export default {
     if (path === "/api" || path.startsWith("/api/") || path === "/webhooks" || path.startsWith("/webhooks/") || path === "/health") {
       return handle(request, env);
     }
-    if (path === "/admin" || path.startsWith("/admin/") || path === "/admin.html" || path === "/login") {
+    if (path === "/admin" || path.startsWith("/admin/")) { return handle(request, env); }
+    if (path === "/admin.html" || path === "/login") {
       if (env.ASSETS) {
         let shell = await env.ASSETS.fetch(new Request(url.origin + "/", { method: "GET", headers: request.headers }));
         if (shell.status >= 300 && shell.status < 400 && shell.headers.get("location")) {

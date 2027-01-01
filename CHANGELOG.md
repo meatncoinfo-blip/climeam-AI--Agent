@@ -1,3 +1,9 @@
+## 0.8.9 - Server-rendered admin customers (definitive stuck-loop fix)
+- Live diagnosis: API healthy/fast (health ~0.6s, admin/open ~1.4s, customers ~1.1s, 5 customers, 28KB). SPA hash/watchdog/session flow was the stuck point.
+- /admin and /admin/customers now server-render customers HTML in one response. No SPA, no JS, no hash route, no watchdog, no loading screen.
+- Admin customers separate from client dashboard; client sign-in link separate with password. Full SPA admin remains at /admin.html.
+- Admin password still off per owner direction; warning shown. Do not share admin link.
+
 ## 0.8.8 - Admin customers panel fast + admin/client separate
 - Root cause stuck Overview: /admin waited auth/me, then admin/open (3.3s live, ~12 sequential D1 trips incl. re-seeding samples every open), then dashboard. Duplicate open calls raced sessions. Opening shell had no watchdog.
 - Backend: admin/open one combined read, seeding skipped once done (samples_seeded_v1), session+audit parallel, mePayload parallel, no expired-session delete per open.
