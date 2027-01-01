@@ -31,9 +31,9 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/api" || path.startsWith("/api/") || path === "/webhooks" || path.startsWith("/webhooks/") || path === "/health") {
-      return handle(request, env);
+      return handle(request, env, ctx);
     }
-    if (path === "/admin" || path.startsWith("/admin/")) { return handle(request, env); }
+    if (path === "/admin" || path.startsWith("/admin/")) { return handle(request, env, ctx); }
     if (path === "/admin.html" || path === "/login") {
       if (env.ASSETS) {
         let shell = await env.ASSETS.fetch(new Request(url.origin + "/", { method: "GET", headers: request.headers }));
@@ -47,10 +47,10 @@ export default {
         headers.set("x-climeam-version", VERSION);
         return new Response(request.method === "HEAD" ? null : shell.body, { status: 200, headers });
       }
-      return handle(request, env);
+      return handle(request, env, ctx);
     }
     if (env.ASSETS) return env.ASSETS.fetch(request);
-    return handle(request, env);
+    return handle(request, env, ctx);
   },
 };
 `;

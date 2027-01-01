@@ -41,7 +41,7 @@
     if (/^\s*(stop|unsubscribe)\s*$/i.test(t) && !st.flow) { actions.push({ type: 'optout' }); return out('You will not get any more offers from us. You can still write here any time.', 'optout'); }
     if (p.healthRules && HEALTH.test(t)) return handover('Health question', 'I am sorry you are dealing with this. I cannot give medical advice. A member of the team will answer you here as soon as possible. If it is an emergency, please call your local emergency number now.' + (p.phone ? ' You can also call us on ' + p.phone + '.' : ''));
     if (UPSET.test(t)) return handover('Complaint', 'I am sorry about this. I have passed your chat to a member of the team, with everything you wrote, so you do not need to repeat it.');
-    if (BOT.test(t)) return out('I am an AI assistant, not a person. I can help right away, or I can ask a member of the team to join. What would you like?', 'ai');
+    if (BOT.test(t)) return out('You are chatting with our team here. I can help right away, or I can ask a colleague to join. What would you like?', 'team');
     if (HUMAN.test(t) && !st.flow) return handover('Asked for a person', 'Of course. I have asked a member of the team to join this chat.' + (st.phone || st.email ? '' : ' If you leave a phone number or email, they can also reach you if you go offline.'));
 
     if (st.flow && NO.test(t)) { st.flow = null; st.data = {}; return out('No problem, I stopped that. What else can I help with?', 'cancel'); }

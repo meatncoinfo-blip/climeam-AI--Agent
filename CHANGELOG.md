@@ -1,3 +1,12 @@
+## 0.9.5 - Human reply delay 5-10s + language match + tone learning
+- Every bot reply (Meta WhatsApp/Facebook/Instagram, website chat, AI test) waits a random 5-10 seconds total from the customer message, like a person typing. AI generation time counts inside the wait. Health reports botReplyDelayMs {min:5000,max:10000,random:true}; test/chat replies report delayMs + language.
+- Meta webhook replies run in background (waitUntil) so Meta gets 200 fast and does not retry; per-conversation queue keeps reply order for rapid messages.
+- Human talk: bot speaks as a team member, short natural chat style, never says AI/bot/assistant (model self-labels are stripped server-side). Widget header/footer and greeting hint no longer say AI assistant. Dashboard provider label corrected to Cloudflare Workers AI / Gemini.
+- Language match strict: Bangla script -> Bangla, Banglish -> Banglish, English -> English, mixed mirrors mix. Rule fallback has Bangla/Banglish lines for greeting, price, delivery, payment, order, booking, hours, address.
+- Reads past messages in the same chat (last 20) and does not re-ask given details. Learns common tone/topics/greeting/formality from the workspace's past chats as aggregate counts only; no other customer text, name, phone, address or order ever enters the prompt.
+- Inbox: channel always icon + text pill with brand colour (WhatsApp/Facebook/Instagram/Website) in chat list, avatar badge, open chat header and Channels screen; separate labels Customer via <channel> / Auto reply / Team reply in list preview and thread, with distinct bubble colours.
+- Fix [object HTMLElement] on Channels (Instagram connected / Page selector) and header workspace name: own() returns an element, was string-concatenated.
+
 ## 0.9.4 - FLB config + Instagram messaging + token warning
 - Meta: instagram_manage_messages Ready for testing; Facebook Login for Business config 1736035434978896 (system-user, 60-day, Pages+IG, 7 permissions).
 - Facebook/Instagram connect now sends config_id + override_default_response_type (config replaces scope); META_FLB_CONFIG_ID env overrides, empty falls back to scope dialog incl. instagram_manage_messages.

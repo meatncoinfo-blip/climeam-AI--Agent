@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.4-cloudflare-flb-config-instagram" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.5-cloudflare-human-reply-delay" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -135,8 +135,16 @@ const booking = await call("POST", "/api/bookings", { name: "Rahim", phone: "017
 check("create booking", Boolean(booking.data.booking?.reference), JSON.stringify(booking.data).slice(0, 200));
 const pack = await call("POST", "/api/billing/pack", { packs: 1 }, client);
 check("credit pack invoice", pack.data.invoice?.total === 19, JSON.stringify(pack.data).slice(0, 200));
+const aiT0 = Date.now();
 const ai = await call("POST", "/api/ai/test-reply", { message: "What is your price?" }, client);
+const aiMs = Date.now() - aiT0;
 check("ai test reply cloudflare", Boolean(ai.data.reply?.text) && ai.data.decision === "cloudflare" && ai.data.reply.provider === "cloudflare", JSON.stringify(ai.data).slice(0, 200));
+check("bot reply delay 5-10s random", ai.data.delayMs>=5000 && ai.data.delayMs<=10000 && aiMs>=4900 && aiMs<=12500, `delayMs=${ai.data.delayMs} elapsed=${aiMs}`);
+check("bot never says AI assistant", !/ai assistant|i am an ai|as an ai|chatbot/i.test(ai.data.reply.text), ai.data.reply.text);
+const aiBn = await call("POST", "/api/ai/test-reply", { message: "আসসালামু আলাইকুম, দাম কত?" }, client);
+check("bangla reply language", aiBn.data.reply.language==="bangla" && /[\u0980-\u09FF]/.test(aiBn.data.reply.text), JSON.stringify(aiBn.data.reply).slice(0,200));
+const aiBl = await call("POST", "/api/ai/test-reply", { message: "bhai dam koto, delivery kobe hobe?" }, client);
+check("banglish reply language", aiBl.data.reply.language==="banglish" && !/ai assistant/i.test(aiBl.data.reply.text), JSON.stringify(aiBl.data.reply).slice(0,200));
 // website chat widget
 const setup = await call("GET", "/api/setup", null, client);
 const wkey = setup.data.widget.key;
@@ -144,8 +152,12 @@ const cfg = await call("GET", `/api/chat/${wkey}/config`);
 check("widget config", Boolean(cfg.data.business), JSON.stringify(cfg.data).slice(0, 160));
 const start = await call("POST", `/api/chat/${wkey}/start`, {});
 check("widget start", Boolean(start.data.token));
+const chatT0 = Date.now();
 const chat = await call("POST", `/api/chat/${wkey}/messages`, { text: "Hello, I want to book" }, null, { "x-chat-token": start.data.token });
 check("widget reply", Boolean(chat.data.reply?.text), JSON.stringify(chat.data).slice(0, 200));
+const inboxAfter = await call("GET", "/api/inbox/conversations", null, client);
+check("inbox channel + lastFrom labels", inboxAfter.data.conversations.some(c=>c.channel==="Website" && c.channelKey==="website" && c.lastFrom==="ai"), JSON.stringify(inboxAfter.data.conversations?.slice(0,2)).slice(0,240));
+check("widget reply delay 5-10s", Date.now()-chatT0>=4900 && Date.now()-chatT0<=12500, String(Date.now()-chatT0));
 // meta webhook verify + signed post (no channel connected: saved 0, still 200)
 const verify = await fetch(BASE + "/webhooks/meta?hub.mode=subscribe&hub.verify_token=test-verify-token&hub.challenge=CH123");
 check("meta webhook verify", (await verify.text()) === "CH123");

@@ -153,3 +153,23 @@ li.done .step-no{background:var(--color-success-soft);color:var(--color-success-
 @media(max-width:640px){.dash-hero{padding:20px;border-radius:24px}.hero-side{width:100%;grid-template-columns:1fr 1fr}.hero-orb{display:none}.kpi,.quick-tile{padding:14px;gap:10px;border-radius:19px}.kpi-icon{width:44px;height:44px;border-radius:14px}.kpi-arrow{display:none}.quick-grid{grid-template-columns:1fr 1fr}.section-row>span{display:none}.next-step{flex-wrap:wrap}.next-step .btn{width:100%;justify-content:center}}
 @media(max-width:430px){.kpi-grid,.quick-grid{grid-template-columns:1fr}.kpi-main b{font-size:28px}}
 @media(prefers-reduced-motion:reduce){.kpi,.quick-tile{transition:none}.kpi:hover,.quick-tile:hover{transform:none}}
+
+/* Inbox channel pill (icon + text) + separate customer/reply labels */
+.chan{display:inline-flex;align-items:center;gap:5px;flex:none;font-size:12px;font-weight:600;line-height:1;padding:4px 8px;border-radius:999px;border:1px solid var(--hair)}
+.chan .icon{width:14px;height:14px}
+.chan-whatsapp{color:#0b7a43;background:rgba(37,211,102,.14)}
+.chan-facebook{color:#1663d9;background:rgba(24,119,242,.12)}
+.chan-instagram{color:#b02a72;background:rgba(225,48,108,.12)}
+.chan-website{color:var(--color-primary-text);background:var(--color-primary-soft)}
+.avatar i.chan-whatsapp{color:#0b7a43}.avatar i.chan-facebook{color:#1663d9}
+.avatar i.chan-instagram{color:#b02a72}.avatar i.chan-website{color:var(--color-primary-text)}
+.chat-name{gap:8px}.chat-name .chan{margin-inline-start:auto}
+.chat-last em.from-customer{color:var(--color-text-secondary)}
+.chat-last em.from-ai{color:#0b7a43}.chat-last em.from-human{color:var(--color-primary-text)}
+.thread-tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:3px}
+.said.customer{color:var(--color-text-secondary)}
+.said.ai{color:#0b7a43}.said.human{color:var(--color-primary-text)}
+.bubble.customer{align-self:flex-start}
+.bubble.by-auto{background:rgba(37,211,102,.16);color:var(--color-text-primary);border-color:rgba(11,122,67,.35)}
+.bubble.by-auto small{color:var(--color-text-secondary)}
+.bubble.by-team{background:var(--color-primary);color:var(--color-on-primary)}

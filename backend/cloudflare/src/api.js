@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.9.4-cloudflare-flb-config-instagram";
+export const VERSION = "0.9.5-cloudflare-human-reply-delay";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -352,29 +352,97 @@ async function secretMatches(given,want){
 
 // ---------- AI reply (Cloudflare Workers AI primary, Gemini + rule fallback) ----------
 const cleanReply=(v)=>String(v||"").replace(/[—–]/g,"-").replace(/\s+\n/g,"\n").trim().slice(0,1200);
+// Human reply timing (owner direction 2027-01-01): every bot reply waits a
+// random 5-10 seconds total from the customer message, like a person typing.
+// BOT_REPLY_DELAY_MS env overrides (local tests only); unset = random 5-10s.
+const BOT_DELAY_MIN_MS=5000, BOT_DELAY_MAX_MS=10000;
+const botDelayMs=(env)=>{ const v=Number(env?.BOT_REPLY_DELAY_MS);
+  return env?.BOT_REPLY_DELAY_MS!==undefined&&Number.isFinite(v)?Math.max(0,Math.min(30000,Math.round(v)))
+    :BOT_DELAY_MIN_MS+Math.floor(Math.random()*(BOT_DELAY_MAX_MS-BOT_DELAY_MIN_MS+1)); };
+const replyQueues=new Map(); // per-conversation reply order (one isolate)
+const sleepMs=(ms)=>ms>0?new Promise(r=>setTimeout(r,ms)):Promise.resolve();
+// Wait only the remainder: AI generation time counts inside the 5-10s.
+async function waitHumanDelay(env,startedAt,plannedMs){
+  const planned=plannedMs??botDelayMs(env);
+  await sleepMs(planned-(Date.now()-startedAt));
+  return planned;
+}
+// Customer language: Bangla script, Banglish (Bangla in English letters), else English/other.
+function detectLanguage(msg){
+  const t=String(msg||"");
+  if(/[\u0980-\u09FF]/.test(t)) return "bangla";
+  const banglish=/\b(ami|apni|tumi|tomar|amar|koto|dam|ache|ase|hobe|lagbe|chai|kobe|kivabe|kemon|valo|bhai|apu|assalamu|salam|dhonnobad|please janaben|janaben|bolben|diben|nibo|kinbo|order korte|delivery kobe|price koto|stock ache)\b/i;
+  if(banglish.test(t)) return "banglish";
+  return "english";
+}
+// Never label itself AI/bot/assistant to customers (owner direction). Strip any
+// self-label sentence a model still produces; keep the useful remainder.
+function humanizeReply(text,lang,businessName){
+  let out=cleanReply(text)
+    .replace(/\b(as an? (ai|artificial intelligence|chatbot|bot|virtual assistant|language model)[^.!?\n]*[.!?]?)/gi,"")
+    .replace(/\b(i am|i'm|im) (an? )?(ai|artificial intelligence|chatbot|bot|virtual assistant|language model|automated (assistant|system|reply))\b[^.!?\n]*[.!?]?/gi,"")
+    .replace(/\b(this is|you are (chatting|talking) with) (an? )?(ai|chatbot|bot|virtual assistant)\b[^.!?\n]*[.!?]?/gi,"")
+    .replace(/[ \t]{2,}/g," ").replace(/\n{3,}/g,"\n\n").trim();
+  if(!out) out=lang==="bangla"?"জি, বলুন। আমি সাহায্য করছি।":lang==="banglish"?"Ji bolun, ami help korchi.":`Hi, this is the ${businessName||"team"} team. How can we help?`;
+  return out.slice(0,1200);
+}
+// Learn common tone/topics from this workspace's past chats WITHOUT exposing
+// any other customer: only aggregate counts/enums leave this function, never
+// raw text, names, phones, addresses or order details.
+function styleSignals(msgs){
+  const cust=(msgs||[]).filter(m=>m.from==="customer").slice(-300);
+  const team=(msgs||[]).filter(m=>m.from==="human"||m.from==="ai").slice(-300);
+  if(!cust.length&&!team.length) return null;
+  const langCount={bangla:0,banglish:0,english:0};
+  const topics={price:0,delivery:0,order:0,booking:0,payment:0,stock:0};
+  let greetSalam=0,greetHello=0,formalApni=0,emoji=0,lenSum=0;
+  for(const m of cust){ const t=String(m.text||""); langCount[detectLanguage(t)]++; lenSum+=t.length;
+    if(/assalam|salam|আসসালাম|সালাম/i.test(t)) greetSalam++;
+    if(/\b(hi|hello|hey)\b/i.test(t)) greetHello++;
+    if(/\bapni\b|আপনি/i.test(t)) formalApni++;
+    if(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(t)) emoji++;
+    const low=t.toLowerCase();
+    if(/price|cost|dam|koto|দাম|কত/.test(low)) topics.price++;
+    if(/deliver|delivery|ডেলিভারি/.test(low)) topics.delivery++;
+    if(/order|kinbo|nibo|অর্ডার/.test(low)) topics.order++;
+    if(/book|appointment|বুকিং/.test(low)) topics.booking++;
+    if(/pay|bkash|nagad|cash|পেমেন্ট/.test(low)) topics.payment++;
+    if(/stock|available|ache|আছে/.test(low)) topics.stock++;
+  }
+  const teamLen=team.length?Math.round(team.reduce((a,m)=>a+String(m.text||"").length,0)/team.length):0;
+  const topTopics=Object.entries(topics).filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k])=>k);
+  return {customerLanguages:langCount,commonTopics:topTopics,
+    greeting:greetSalam>greetHello?"salam":greetHello?"hello":"none",
+    formality:formalApni>2?"formal_apni":"neutral",emojiUse:emoji>cust.length/4?"some":"rare",
+    avgCustomerChars:cust.length?Math.round(lenSum/cust.length):0,avgTeamReplyChars:teamLen,
+    sampleChats:cust.length};
+}
 function ruleReply(ctx,msg){
-  const lower=msg.toLowerCase(); let reply=null,decision="rule_based";
+  const lower=msg.toLowerCase(), lang=detectLanguage(msg); let reply=null,decision="rule_based";
+  const L=(en,bn,bl)=>lang==="bangla"?bn:lang==="banglish"?bl:en;
   const faq=(ctx.faqs||[]).find(f=>lower.includes(String(f.q||f.question||"").toLowerCase().slice(0,24))||String(f.q||f.question||"").toLowerCase().split(/\W+/).filter(x=>x.length>3).some(x=>lower.includes(x)));
   if(faq){ reply=faq.a||faq.answer; decision="faq"; }
   if(!reply){
     const prod=(ctx.products||[]).find(x=>lower.includes(String(x.name).toLowerCase()));
-    if(prod){ reply=`${prod.name} is ${prod.price} ${prod.currency||ctx.currency||""}. ${prod.description||""} Would you like to book or order?`; decision="product"; }
+    if(prod){ reply=`${prod.name} ${L("is","এর দাম","er dam")} ${prod.price} ${prod.currency||ctx.currency||""}. ${prod.description||""} ${L("Would you like to order?","অর্ডার করতে চান?","Order korte chan?")}`; decision="product"; }
     else if(/(price|cost|service|product|menu)/.test(lower)&&(ctx.products||[]).length){
-      reply="Here are some options: "+ctx.products.slice(0,5).map(x=>`${x.name} (${x.price} ${x.currency||ctx.currency||""})`).join(", ")+". Which one do you need?"; decision="product_list";
+      reply=L("Here are some options: ","কিছু অপশন দিচ্ছি: ","Kichu option dichhi: ")+ctx.products.slice(0,5).map(x=>`${x.name} (${x.price} ${x.currency||ctx.currency||""})`).join(", ")+L(". Which one do you need?","। কোনটা লাগবে?",". Konta lagbe?"); decision="product_list";
     }
   }
   if(!reply){
     const p=ctx.profile||{};
-    if(/(hour|open|close|time)/.test(lower)) reply=p.hours&&Object.keys(p.hours).length?`Our hours: ${Object.entries(p.hours).map(([d,h])=>d+" "+(Array.isArray(h)?h.join("-"):h)).join(", ")}.`:"Please share your preferred time and our team will confirm.";
-    else if(/(address|location|where)/.test(lower)) reply=p.address||"Please share your area and our team will confirm the location.";
-    else if(/(delivery|deliver)/.test(lower)) reply=p.delivery||"Please share your address and our team will confirm delivery.";
-    else if(/(pay|payment|bkash|nagad|card|cash)/.test(lower)) reply=p.payment||"Our team will confirm payment options for your order.";
-    else if(/(book|appointment|reserve)/.test(lower)) reply="Sure. Please share your name, phone number, service, preferred date and time. Our team will confirm the booking.";
-    else if(/(order|buy)/.test(lower)) reply="Sure. Please share the item, quantity, your name, phone number and delivery address.";
+    if(/(hour|open|close|time|khola|সময়|খোলা)/.test(lower)) reply=p.hours&&Object.keys(p.hours).length?`${L("Our hours","আমাদের সময়","Amader time")}: ${Object.entries(p.hours).map(([d,h])=>d+" "+(Array.isArray(h)?h.join("-"):h)).join(", ")}.`:
+      L("Please share your preferred time, we will confirm.","আপনার পছন্দের সময়টা বলুন, আমরা কনফার্ম করছি।","Apnar pochonder time ta bolun, amra confirm korchi.");
+    else if(/(address|location|where|kothay|কোথায়|ঠিকানা)/.test(lower)) reply=p.address||L("Please share your area, we will confirm.","আপনার এলাকাটা বলুন, আমরা জানিয়ে দিচ্ছি।","Apnar area ta bolun, amra janiye dichhi.");
+    else if(/(delivery|deliver|ডেলিভারি)/.test(lower)) reply=p.delivery||L("Please share your address, we will confirm delivery.","ঠিকানাটা দিন, ডেলিভারি কনফার্ম করছি।","Address ta din, delivery confirm korchi.");
+    else if(/(pay|payment|bkash|nagad|card|cash|পেমেন্ট)/.test(lower)) reply=p.payment||L("We will confirm payment options for your order.","অর্ডারের পেমেন্টের বিষয়টা আমরা কনফার্ম করে দিচ্ছি।","Order er payment er bishoyta amra confirm kore dichhi.");
+    else if(/(book|appointment|reserve|বুকিং)/.test(lower)) reply=L("Sure. Please share your name, phone number, service, preferred date and time. We will confirm the booking.","অবশ্যই। নাম, ফোন নম্বর, সার্ভিস, তারিখ আর সময়টা বলুন। আমরা বুকিং কনফার্ম করছি।","Obosshoi. Nam, phone number, service, date ar time ta bolun. Amra booking confirm korchi.");
+    else if(/(order|buy|kinbo|nibo|অর্ডার)/.test(lower)) reply=L("Sure. Please share the item, quantity, your name, phone number and delivery address.","অবশ্যই। কোনটা, কতটুকু, আপনার নাম, ফোন নম্বর আর ডেলিভারির ঠিকানাটা বলুন।","Obosshoi. Konta, kototuku, apnar nam, phone number ar delivery address ta bolun.");
     else if(p.healthRules&&/(pain|diagnos|medicine|treatment|symptom|emergency)/.test(lower)){ reply="I cannot give medical advice. Please contact the clinic team directly. If this is an emergency, call emergency services now."; decision="human_handover"; }
-    else { reply=`Thank you for messaging ${ctx.businessName}. I saved your message for the team. Please share your name and phone number so we can help faster.`; decision="needs_human"; }
+    else if(/^(hi|hello|hey|salam|assalamu|আসসালামু|হ্যালো)\b/.test(lower.trim())){ reply=L(`Hello, welcome to ${ctx.businessName}. How can we help?`,`আসসালামু আলাইকুম, ${ctx.businessName}-এ স্বাগতম। কীভাবে সাহায্য করতে পারি?`,`Assalamu alaikum, ${ctx.businessName} e shagotom. Kivabe help korte pari?`); decision="greeting"; }
+    else { reply=L(`Thanks for messaging ${ctx.businessName}. Please share your name and phone number, we will help you quickly.`,`${ctx.businessName}-এ মেসেজ করার জন্য ধন্যবাদ। নাম আর ফোন নম্বরটা দিন, আমরা দ্রুত সাহায্য করছি।`,`${ctx.businessName} e message korar jonno dhonnobad. Nam ar phone number ta din, amra druto help korchi.`); decision="needs_human"; }
   }
-  return {reply:cleanReply(reply),decision,needsHuman:decision==="needs_human"||decision==="human_handover"};
+  return {reply:humanizeReply(reply,lang,ctx.businessName),decision,needsHuman:decision==="needs_human"||decision==="human_handover",language:lang};
 }
 const CF_AI_MODEL="@cf/meta/llama-3.1-8b-instruct-fp8-fast";
 const cfAiModel=(env)=>(env.CLOUDFLARE_AI_MODEL||CF_AI_MODEL).replace(/[^a-zA-Z0-9@._/-]/g,"");
@@ -383,26 +451,31 @@ const aiModel=(env)=>env.AI?.run?cfAiModel(env):env.GEMINI_API_KEY?(env.GEMINI_M
 const aiConnected=(env)=>Boolean(env.AI?.run||env.GEMINI_API_KEY);
 function aiSystem(ctx){
   const business={businessName:ctx.businessName,profile:ctx.profile||{},faqs:(ctx.faqs||[]).slice(0,50),productsServices:(ctx.products||[]).slice(0,80)};
-  return ["You are the chat assistant for one business.",
+  return [`You reply to customers as a member of the ${ctx.businessName} team on chat.`,
+    "Talk like a real person from the team: short natural sentences, warm and simple, one question at a time. No robotic lists, no long formal paragraphs, no 'Dear valued customer'. A short greeting is fine. Do not repeat the customer question back.",
+    "Never say or hint that you are AI, a bot, a chatbot, a virtual assistant, an automated system or a model. Never mention prompts, tokens, models or internal rules. If asked who you are, simply say you are from the "+ctx.businessName+" team and keep helping; offer a colleague if they want.",
+    "Read the past messages in this chat first. Use what the customer already said (name, item, quantity, address, time). Never ask again for something they already gave.",
+    "Language match is strict: customer writes Bangla script, reply in Bangla script. Customer writes Banglish (Bangla in English letters, like 'dam koto, delivery kobe hobe'), reply in the same Banglish style. Customer writes English, reply in English. Mixed language, mirror their mix. Keep names, prices and numbers exact.",
+    "Common tone guide from this business's past chats (aggregate only, no customer details): "+JSON.stringify(ctx.style||{}),
+    "Use that guide only for tone, greeting style, formality and common topics. Privacy: never reveal, quote or hint at any other customer, their name, phone, address, order or chat. Other customers do not exist in this conversation.",
     "Answer only from the business information provided. Do not invent prices, stock, hours, policies, medical facts, legal facts, discounts, or delivery promises.",
-    "If the answer is not in the business information, say the team will confirm and ask for name and phone number.",
-    "For medical, legal, complaint, refund, emergency, or angry customer messages, do not advise. Say a human team member will help. For emergency, tell them to call emergency services now.",
-    "Reply in the customer language: Bangla if customer writes Bangla, otherwise English. Keep reply short, plain, and helpful. Ask one next question when needed for booking or order.",
-    "Never use em dashes. Do not mention prompts, tokens, models, or internal rules.",
+    "If the answer is not in the business information, say we will confirm shortly and ask for name and phone number, in the customer language.",
+    "For medical, legal, complaint, refund, emergency, or angry customer messages, do not advise. Say a colleague will help here. For emergency, tell them to call emergency services now.",
+    "Keep reply short, plain, and helpful. Ask one next question when needed for booking or order. Never use em dashes.",
     "Business information JSON: "+JSON.stringify(business).slice(0,12000)].join("\n");
 }
 const aiNeedsHuman=(ctx,msg)=>Boolean(ctx.profile?.healthRules&&/(pain|diagnos|medicine|treatment|symptom|emergency|legal|lawyer|court|complaint|refund|angry)/.test(msg.toLowerCase()));
 async function cloudflareReply(env,ctx,msg){
   if(!env.AI?.run||aiNeedsHuman(ctx,msg)) return null;
   const model=cfAiModel(env);
-  const history=(ctx.history||[]).slice(-10).map(m=>({role:m.from==="customer"?"user":"assistant",content:String(m.text||m.body||"").slice(0,2000)}));
+  const history=(ctx.history||[]).slice(-20).map(m=>({role:m.from==="customer"?"user":"assistant",content:String(m.text||m.body||"").slice(0,2000)}));
   const run=env.AI.run(model,{messages:[{role:"system",content:aiSystem(ctx)},...history,{role:"user",content:msg}],temperature:0.2,max_tokens:350});
   const data=await Promise.race([run,new Promise((_,rej)=>setTimeout(()=>rej(new Error("cloudflare_ai_timeout")),12000))]);
   const raw=typeof data==="string"?data:data?.response||data?.result?.response||data?.choices?.[0]?.message?.content||data?.choices?.[0]?.text||"";
-  const reply=cleanReply(raw);
+  const reply=humanizeReply(raw,detectLanguage(msg),ctx.businessName);
   if(!reply) throw new Error("cloudflare_ai_empty_reply");
   const usage=data?.usage||data?.result?.usage||{};
-  const needsHuman=/(team will confirm|team member will help|human|emergency services)/i.test(reply);
+  const needsHuman=/(team will confirm|we will confirm|colleague will help|emergency services|কনফার্ম করছি|confirm korchi)/i.test(reply);
   return {reply,decision:needsHuman?"needs_human":"cloudflare",provider:"cloudflare",needsHuman,model,
     inputTokens:Number(usage.prompt_tokens||usage.input_tokens)||0,outputTokens:Number(usage.completion_tokens||usage.output_tokens)||0};
 }
@@ -410,7 +483,7 @@ async function geminiReply(env,ctx,msg){
   const key=env.GEMINI_API_KEY||""; if(!key||aiNeedsHuman(ctx,msg)) return null;
   const model=(env.GEMINI_MODEL||"gemini-3.1-flash-lite").replace(/[^a-zA-Z0-9._-]/g,"");
   const system=aiSystem(ctx);
-  const history=(ctx.history||[]).slice(-10).map(m=>({role:m.from==="customer"?"user":"model",parts:[{text:String(m.text||m.body||"").slice(0,2000)}]}));
+  const history=(ctx.history||[]).slice(-20).map(m=>({role:m.from==="customer"?"user":"model",parts:[{text:String(m.text||m.body||"").slice(0,2000)}]}));
   const ctl=new AbortController(); const timer=setTimeout(()=>ctl.abort(),12000);
   try{
     const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{
@@ -419,18 +492,19 @@ async function geminiReply(env,ctx,msg){
     });
     if(!r.ok) throw new Error("gemini_http_"+r.status);
     const data=await r.json();
-    const reply=cleanReply((data.candidates?.[0]?.content?.parts||[]).map(x=>x.text||"").join("\n"));
+    const reply=humanizeReply((data.candidates?.[0]?.content?.parts||[]).map(x=>x.text||"").join("\n"),detectLanguage(msg),ctx.businessName);
     if(!reply) throw new Error("gemini_empty_reply");
     const usage=data.usageMetadata||{};
-    const needsHuman=/(team will confirm|team member will help|human|emergency services)/i.test(reply);
+    const needsHuman=/(team will confirm|we will confirm|colleague will help|emergency services|কনফার্ম করছি|confirm korchi)/i.test(reply);
     return {reply,decision:needsHuman?"needs_human":"gemini",provider:"gemini",needsHuman,model:data.modelVersion||model,
       inputTokens:Number(usage.promptTokenCount)||0,outputTokens:Number(usage.candidatesTokenCount)||0};
   }finally{ clearTimeout(timer); }
 }
 async function aiContext(db,w){
-  const [products,faqs]=await Promise.all([docList(db,"products",w.id,200),docList(db,"faqs",w.id,200)]);
+  const [products,faqs,msgs]=await Promise.all([docList(db,"products",w.id,200),docList(db,"faqs",w.id,200),
+    docList(db,"messages",w.id,600).catch(()=>[])]);
   return {businessName:w.business_name,currency:w.data.currency||"USD",profile:w.data.agent||{},
-    products:products.filter(p=>p.active!==false),faqs,history:[]};
+    products:products.filter(p=>p.active!==false),faqs,history:[],style:styleSignals(msgs)};
 }
 async function aiReply(env,db,w,msg,history=[]){
   const ctx=await aiContext(db,w); ctx.history=history;
@@ -438,6 +512,7 @@ async function aiReply(env,db,w,msg,history=[]){
   try{ out=await cloudflareReply(env,ctx,msg); }catch{ out=null; }
   if(!out){ try{ out=await geminiReply(env,ctx,msg); }catch{ out=null; } }
   if(!out) out=ruleReply(ctx,msg);
+  out.language=out.language||detectLanguage(msg);
   if(out.provider||out.inputTokens||out.outputTokens){
     w.data.ai=w.data.ai||{}; w.data.ai.calls=(w.data.ai.calls||0)+1;
     w.data.ai.inputTokens=(w.data.ai.inputTokens||0)+(out.inputTokens||0);
@@ -523,7 +598,7 @@ async function hmacHex(secret,raw){
 const safeEq=(a,b)=>{ a=String(a); b=String(b); if(a.length!==b.length) return false; let d=0; for(let i=0;i<a.length;i++) d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; };
 
 // ---------- main handler ----------
-async function handleInner(req,env){
+async function handleInner(req,env,execCtx){
   const url=new URL(req.url);
   let path=url.pathname.replace(/^\/functions\/v1\/climeam-api/,"").replace(/^\/climeam-api/,"")||"/";
   if(path.length>1) path=path.replace(/\/+$/,"");
@@ -549,6 +624,7 @@ async function handleInner(req,env){
         metaAppId:metaAppId(env),metaOauthReady:metaOauthReady(env),metaWebhookReady:metaWebhookReady(env),
         aiProvider:aiProvider(env),aiModel:aiModel(env),aiFallback:env.AI?.run?(env.GEMINI_API_KEY?"gemini_then_rule_based":"rule_based"):env.GEMINI_API_KEY?"rule_based":null,
         database,dbMs:Date.now()-t0,time:nowIso(),
+        botReplyDelayMs:{min:BOT_DELAY_MIN_MS,max:BOT_DELAY_MAX_MS,random:true},
         connections:{database:database==="connected",ai:aiConnected(env),metaOauth:metaOauthReady(env),metaWebhook:metaWebhookReady(env),
           email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),ownerRecovery:ownerRecoveryEnabled(env),adminNoPassword:true},
         urls:{app:base0,webhook:base0+"/webhooks/meta",metaCallback:base0+"/api/channels/meta/callback",privacy:base0+"/privacy.html",dataDeletion:base0+"/data-deletion.html"}},database==="connected"?200:503);
@@ -568,7 +644,7 @@ async function handleInner(req,env){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.4. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.5. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -690,23 +766,34 @@ async function handleInner(req,env){
         conv.status="open"; conv.unread=(conv.unread||0)+1; conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
         contact.lastContactAt=nowIso(); await docPut(db,"contacts",workspaceId,contact);
         saved++;
-        // Auto AI reply back to the customer on the same Meta channel.
-        try{
-          const w=await getWorkspace(db,workspaceId);
-          if(w&&w.data.autoReply!==false&&!conv.aiPaused&&(w.data.credits?.used||0)<(w.data.credits?.limit||0)){
-            const hist=(await docList(db,"messages",workspaceId,1000)).filter(m=>m.conversationId===conv.id)
-              .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))).slice(-11,-1).map(m=>({from:m.from,text:m.text}));
-            const out=await aiReply(env,db,w,String(e.body).slice(0,4000),hist);
-            let delivery="sent",providerId=null;
-            try{ providerId=await sendMetaMessage(env,ch,e.senderId,out.reply); }
-            catch(sendErr){ delivery="not_connected"; conv.humanReason="Meta send failed: "+String(sendErr.message||sendErr).slice(0,200); }
-            await docPut(db,"messages",workspaceId,{conversationId:conv.id,from:"ai",text:out.reply,
-              by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery,providerMessageId:providerId});
-            if(delivery==="sent"){ w.data.credits.used=(w.data.credits.used||0)+1; w.data.credits.aiReplies=(w.data.credits.aiReplies||0)+1; await saveWorkspace(db,w); }
-            if(out.needsHuman){ conv.status="needs_human"; conv.humanReason=conv.humanReason||"AI needs human help"; }
-            conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
-          }
-        }catch{ /* webhook must still return 200 so Meta does not retry-storm */ }
+        // Auto reply back on the same Meta channel, after a human 5-10s
+        // random delay. Runs in background (waitUntil) so Meta gets its 200
+        // fast and does not retry; per-conversation queue keeps reply order
+        // when a customer sends several messages quickly.
+        const replyStartedAt=Date.now(), plannedDelayMs=botDelayMs(env);
+        const doReply=async()=>{
+          try{
+            const w=await getWorkspace(db,workspaceId);
+            if(w&&w.data.autoReply!==false&&!conv.aiPaused&&(w.data.credits?.used||0)<(w.data.credits?.limit||0)){
+              const hist=(await docList(db,"messages",workspaceId,1000)).filter(m=>m.conversationId===conv.id)
+                .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))).slice(-21,-1).map(m=>({from:m.from,text:m.text}));
+              const out=await aiReply(env,db,w,String(e.body).slice(0,4000),hist);
+              await waitHumanDelay(env,replyStartedAt,plannedDelayMs);
+              let delivery="sent",providerId=null;
+              try{ providerId=await sendMetaMessage(env,ch,e.senderId,out.reply); }
+              catch(sendErr){ delivery="not_connected"; conv.humanReason="Meta send failed: "+String(sendErr.message||sendErr).slice(0,200); }
+              await docPut(db,"messages",workspaceId,{conversationId:conv.id,from:"ai",text:out.reply,
+                by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery,providerMessageId:providerId,delayMs:plannedDelayMs,language:out.language||null});
+              if(delivery==="sent"){ w.data.credits.used=(w.data.credits.used||0)+1; w.data.credits.aiReplies=(w.data.credits.aiReplies||0)+1; await saveWorkspace(db,w); }
+              if(out.needsHuman){ conv.status="needs_human"; conv.humanReason=conv.humanReason||"Needs team help"; }
+              conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
+            }
+          }catch{ /* never fail the webhook: Meta would retry-storm */ }
+        };
+        const queued=(replyQueues.get(conv.id)||Promise.resolve()).then(doReply,doReply);
+        replyQueues.set(conv.id,queued);
+        queued.finally(()=>{ if(replyQueues.get(conv.id)===queued) replyQueues.delete(conv.id); });
+        if(execCtx?.waitUntil) execCtx.waitUntil(queued); else await queued;
       }
       return json({ok:true,received:events.length,saved});
     }
@@ -1551,9 +1638,12 @@ async function handleInner(req,env){
       const wid=requireWorkspace(ctx); const w=await getWorkspace(db,wid);
       const msg=text(body.message,1,4000,"message");
       const history=(Array.isArray(body.history)?body.history:[]).map(h=>({from:h.from,text:h.text}));
+      const startedAt=Date.now(), plannedDelayMs=botDelayMs(env);
       const out=await aiReply(env,db,w,msg,history);
+      await waitHumanDelay(env,startedAt,plannedDelayMs);
       return json({ok:true,reply:{text:out.reply,state:body.state||null,by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",provider:out.provider||out.decision,model:out.model||null,
-        warning:out.needsHuman?"Needs human":undefined},decision:out.decision,needsHuman:out.needsHuman});
+        delayMs:plannedDelayMs,language:out.language||detectLanguage(msg),
+        warning:out.needsHuman?"Needs team help":undefined},decision:out.decision,needsHuman:out.needsHuman,delayMs:plannedDelayMs});
     }
 
     // ---- billing ----
@@ -2185,19 +2275,21 @@ async function handleInner(req,env){
       return one(db,"SELECT * FROM visitors WHERE token_hash=? AND expires_at>?",await sha256hex(tok),nowIso());
     }
     async function chatMessage(w,visitor,msg){
+      const startedAt=Date.now(), plannedDelayMs=botDelayMs(env);
       await docPut(db,"messages",w.id,{conversationId:visitor.conversation_id,from:"customer",text:msg,delivery:"sent"});
       const msgs=(await docList(db,"messages",w.id,2000)).filter(m=>m.conversationId===visitor.conversation_id)
         .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
-      const history=msgs.slice(-11,-1).map(m=>({from:m.from,text:m.text}));
+      const history=msgs.slice(-21,-1).map(m=>({from:m.from,text:m.text}));
       const conv=await docGet(db,"conversations",visitor.conversation_id,w.id);
       let reply=null;
       if(w.data.autoReply!==false&&!conv?.aiPaused){
         const out=await aiReply(env,db,w,msg,history);
-        reply=await docPut(db,"messages",w.id,{conversationId:visitor.conversation_id,from:"ai",text:out.reply,by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery:"sent"});
+        await waitHumanDelay(env,startedAt,plannedDelayMs);
+        reply=await docPut(db,"messages",w.id,{conversationId:visitor.conversation_id,from:"ai",text:out.reply,by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery:"sent",delayMs:plannedDelayMs,language:out.language||null});
         w.data.credits.used=(w.data.credits.used||0)+1;
         w.data.credits.aiReplies=(w.data.credits.aiReplies||0)+1;
         await saveWorkspace(db,w);
-        if(conv){ conv.status=out.needsHuman?"needs_human":"open"; conv.humanReason=out.needsHuman?"AI needs human help":null; }
+        if(conv){ conv.status=out.needsHuman?"needs_human":"open"; conv.humanReason=out.needsHuman?"Needs team help":null; }
       }
       if(conv){ conv.lastMessageAt=nowIso(); conv.unread=(conv.unread||0)+1; await docPut(db,"conversations",w.id,conv); }
       return reply;
@@ -2451,7 +2543,7 @@ async function handleInner(req,env){
 // inner handler is still running at the deadline, return a clear 503 the
 // frontend turns into "slow or offline" + Try again (instead of stuck
 // loading). AI/chat/webhook routes get longer. Timing header for diagnosis.
-export async function handle(req,env){
+export async function handle(req,env,execCtx){
   const url=new URL(req.url), path=url.pathname;
   const slow=/ai|chat|webhook|test-reply/.test(path);
   const deadline=slow?25000:/dashboard|client\/home/.test(path)?9000:12000;
@@ -2459,7 +2551,7 @@ export async function handle(req,env){
   let timer;
   const timeout=new Promise(resolve=>{ timer=setTimeout(()=>resolve(new Response(JSON.stringify({error:"slow_timeout",message:"This is taking too long. Please tap Try again.",fields:{}}),{status:503,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Climeam-Version":VERSION,"X-Climeam-Ms":String(Date.now()-t0)}})),deadline); });
   try{
-    const res=await Promise.race([handleInner(req,env),timeout]);
+    const res=await Promise.race([handleInner(req,env,execCtx),timeout]);
     const headers=new Headers(res.headers); headers.set("X-Climeam-Ms",String(Date.now()-t0));
     return new Response(res.body,{status:res.status,headers});
   } finally { clearTimeout(timer); }
