@@ -1,3 +1,8 @@
+## 0.9.2 - Page selector + Instagram sync
+- Channels page shows Selected Facebook Page, linked Instagram, Sync Instagram and Change Page.
+- Multiple Pages in Meta consent now show a Page selector instead of silently taking the first Page.
+- Sync Instagram reads the IG account linked to the connected Page and connects it; clear error if not linked / old token cannot see it.
+
 ## 0.9.1 - Instagram connect fix
 - Instagram OAuth now requests full Page messaging scopes (pages_manage_metadata, pages_read_engagement, pages_messaging) that were missing, so Page webhook subscribe no longer silently fails.
 - One Meta consent connects both Facebook Page and linked Instagram; auth_type=rerequest forces asset/permission selection again.

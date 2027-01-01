@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.9.1-cloudflare-instagram-connect-fix";
+const VERSION = "0.9.2-cloudflare-page-selector-instagram-sync";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -466,6 +466,17 @@ async function saveMetaChannel(db,env,workspaceId,type,externalId,displayName,to
   return docPut(db,"channels",workspaceId,{...(existing||{}),type,externalId:String(externalId),displayName:displayName||null,
     status:"connected",config:{...extra,encryptedToken,connectedAt:nowIso(),tokenHint:"encrypted server side"},error:extra.subscribeError||null});
 }
+async function connectMetaPage(db,env,workspaceId,page,ig,pageToken){
+  let subscribeError=null;
+  try{ await graph(env,`/${page.id}/subscribed_apps`,pageToken,{method:"POST",
+    headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks,message_deliveries,message_reads"})});
+  }catch(e){ subscribeError="Connected, but Meta webhook subscribe failed: "+String(e.message||e).slice(0,180); }
+  await saveMetaChannel(db,env,workspaceId,"facebook",page.id,page.name,pageToken,{pageId:page.id,subscribeError});
+  if(ig) await saveMetaChannel(db,env,workspaceId,"instagram",ig.id,ig.username||page.name,pageToken,
+    {pageId:page.id,instagramId:ig.id,subscribeError});
+  return {subscribeError,instagramConnected:Boolean(ig)};
+}
 async function decryptToken(env,enc){
   if(!enc?.data||!enc?.iv) err(503,"meta_setup_required","Channel token is missing. Connect the channel again.");
   const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(enc.iv)},await metaKey(env),unb64(enc.data));
@@ -547,7 +558,7 @@ async function handleInner(req,env){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.1. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.2. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -1920,7 +1931,11 @@ async function handleInner(req,env){
       });
       channels.push({type:"website",name:"Website chat",allowed:allowed("website_chat")||w.status==="trial",
         status:w.data.widget.enabled?"connected":"not_connected",externalId:w.data.widget.key,account:w.business_name,error:null});
-      return json({server:{meta:true,appId:metaAppId(env),oauthReady:metaOauthReady(env),webhookReady:metaWebhookReady(env),
+      const fbRow=rows.find(x=>x.type==="facebook"), igRow=rows.find(x=>x.type==="instagram");
+      const pending=(await docList(db,"meta_pending",wid,5)).find(x=>x.expiresAt>nowIso());
+      return json({selectedPage:fbRow?{id:fbRow.externalId,name:fbRow.displayName,instagram:igRow?{id:igRow.externalId,username:igRow.displayName}:null}:null,
+        pendingPages:pending?(pending.pages||[]).map(pg=>({id:pg.id,name:pg.name,instagram:pg.igId?{id:pg.igId,username:pg.igUsername}:null})):[],
+        server:{meta:true,appId:metaAppId(env),oauthReady:metaOauthReady(env),webhookReady:metaWebhookReady(env),
         webhookUrl:base+"/webhooks/meta",redirectUri:base+"/api/channels/meta/callback",metaScopes:META_SCOPES,
         privacyUrl:base+"/privacy.html",dataDeletionUrl:base+"/data-deletion.html"},channels});
     }
@@ -1986,27 +2001,57 @@ async function handleInner(req,env){
           // Direct per-Page lookup if list response omitted the IG link.
           for(const pg of pages){ if(!igOf(pg)&&pg.access_token){ try{ const onePg=await graph(env,`/${pg.id}?fields=instagram_business_account{id,username},connected_instagram_account{id,username}`,pg.access_token);
             if(igOf(onePg)) Object.assign(pg,onePg); }catch{} } }
-          const withIg=pages.find(p=>igOf(p));
-          const page=st.channel==="instagram"?withIg:(withIg||pages[0]);
-          if(st.channel==="instagram"&&!page) throw new Error("No Instagram professional account linked to a Facebook Page was found. In Meta, link Instagram to your Facebook Page, select that Page and Instagram account in the Meta popup, then connect again.");
-          if(!page) throw new Error("No Facebook Page found in this Meta account.");
-          let subscribeError=null;
-          try{ await graph(env,`/${page.id}/subscribed_apps`,page.access_token,{method:"POST",
-            headers:{"Content-Type":"application/x-www-form-urlencoded"},
-            body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks,message_deliveries,message_reads"})});
-          }catch(e){ subscribeError="Connected, but Meta webhook subscribe failed: "+String(e.message||e).slice(0,180); }
-          const ig=igOf(page);
+          const igPages=pages.filter(p=>igOf(p));
+          if(st.channel==="instagram"&&!igPages.length) throw new Error("No Instagram professional account linked to a Facebook Page was found. In Meta, link Instagram to your Facebook Page, select that Page and Instagram account in the Meta popup, then connect again.");
+          if(!pages.length) throw new Error("No Facebook Page found in this Meta account.");
+          // Multiple candidate Pages: let the owner pick in the Page selector
+          // instead of silently taking the first Page (wrong Page = no IG).
+          const candidates=st.channel==="instagram"?igPages:pages;
+          if(candidates.length>1){
+            const pendingPages=[];
+            for(const pg of pages){ const ig=igOf(pg); pendingPages.push({id:pg.id,name:pg.name,igId:ig?.id||null,igUsername:ig?.username||null,encryptedToken:await encryptToken(env,pg.access_token)}); }
+            for(const oldP of await docList(db,"meta_pending",st.workspace_id,5)) await docDel(db,"meta_pending",oldP.id,st.workspace_id);
+            await docPut(db,"meta_pending",st.workspace_id,{pages:pendingPages,channel:st.channel,expiresAt:new Date(Date.now()+30*60000).toISOString()});
+            return Response.redirect(base+"/#/app/channels?meta=select-page",302);
+          }
+          const page=candidates[0]; const ig=igOf(page);
           // One consent connects BOTH: Facebook Page and its linked Instagram.
-          await saveMetaChannel(db,env,st.workspace_id,"facebook",page.id,page.name,page.access_token,{pageId:page.id,subscribeError});
-          if(ig) await saveMetaChannel(db,env,st.workspace_id,"instagram",ig.id,ig.username||page.name,page.access_token,
-            {pageId:page.id,instagramId:ig.id,subscribeError});
-          else if(st.channel==="facebook") await audit(db,{user:{id:st.user_id}},"meta_instagram_not_linked",st.workspace_id,{pageId:page.id});
+          await connectMetaPage(db,env,st.workspace_id,page,ig,page.access_token);
+          if(!ig) await audit(db,{user:{id:st.user_id}},"meta_instagram_not_linked",st.workspace_id,{pageId:page.id});
         }
         await audit(db,{user:{id:st.user_id}},"meta_channel_connected",st.workspace_id,{channel:st.channel});
         return Response.redirect(base+"/#/app/channels?meta=connected&channel="+st.channel,302);
       }catch(e){
         return fail(String(e.message||e).slice(0,300));
       }
+    }
+    if(path==="/api/channels/meta/select-page"&&method==="POST"){
+      const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
+      const pending=(await docList(db,"meta_pending",wid,5)).find(x=>x.expiresAt>nowIso());
+      if(!pending) err(409,"no_pending_pages","No Page selection is waiting. Click Connect with Meta again.");
+      const pg=(pending.pages||[]).find(x=>String(x.id)===String(body.pageId||""));
+      if(!pg) err(400,"invalid_input","Choose one of the Pages from the list.");
+      const token=await decryptToken(env,pg.encryptedToken);
+      const ig=pg.igId?{id:pg.igId,username:pg.igUsername}:null;
+      const out=await connectMetaPage(db,env,wid,pg,ig,token);
+      await docDel(db,"meta_pending",pending.id,wid);
+      await audit(db,ctx,"meta_page_selected",wid,{pageId:pg.id,instagramConnected:out.instagramConnected});
+      return json({ok:true,selectedPage:{id:pg.id,name:pg.name},instagramConnected:out.instagramConnected,subscribeError:out.subscribeError,
+        message:ig?`Page ${pg.name} and Instagram ${pg.igUsername||""} connected.`:`Page ${pg.name} connected. No Instagram is linked to this Page in Meta.`});
+    }
+    if(path==="/api/channels/meta/sync-instagram"&&method==="POST"){
+      const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
+      const rows=await docList(db,"channels",wid,20); const fb=rows.find(x=>x.type==="facebook"&&x.status==="connected");
+      if(!fb) err(409,"facebook_not_connected","Connect Facebook first, then Instagram syncs from its Page.");
+      const token=await decryptToken(env,fb.config?.encryptedToken);
+      let pg; try{ pg=await graph(env,`/${fb.externalId}?fields=id,name,instagram_business_account{id,username},connected_instagram_account{id,username}`,token); }
+      catch(e){ err(502,"meta_api_error","Meta could not read the Instagram link for Page "+(fb.displayName||fb.externalId)+". Click Change Page and connect again, selecting the Page and Instagram account. ("+String(e.message||e).slice(0,140)+")"); }
+      const ig=pg.instagram_business_account||pg.connected_instagram_account;
+      if(!ig) err(409,"instagram_not_linked",`No Instagram professional account is linked to Facebook Page "${fb.displayName||fb.externalId}" in Meta, or the old Facebook token cannot see it. Link Instagram to this Page in Meta, then click Change Page and connect again selecting both.`);
+      const out=await connectMetaPage(db,env,wid,{id:fb.externalId,name:pg.name||fb.displayName},ig,token);
+      await audit(db,ctx,"meta_instagram_synced",wid,{pageId:fb.externalId,instagramId:ig.id});
+      return json({ok:true,instagramConnected:true,instagram:{id:ig.id,username:ig.username||null},subscribeError:out.subscribeError,
+        message:`Instagram ${ig.username||""} connected from Page ${fb.displayName||""}.`});
     }
     if(path==="/api/channels/meta/data-deletion"&&method==="POST"){
       const signed=body.signed_request||"";
