@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.8.9-cloudflare-admin-server-rendered";
+const VERSION = "0.9.0-cloudflare-admin-manage-customer";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -219,7 +219,7 @@ function workspaceView(w,memberCount=0,extra={}){
     ownInvoices:extra.ownInvoices||0,ownInvoicesDue:extra.ownDue||0,erp:extra.erp||[],
     autoBilling:d.billingProfile?.autoBilling!==false,couponCode:d.billingProfile?.couponCode||null,
     paymentMethodStatus:d.billingProfile?.paymentMethodStatus==="card_on_file"?"ok":"none",
-    aiLimitUsd:d.aiLimitUsd??10,seatsOverride:d.seatsOverride||null,crmOverride:d.crmOverride||null,note:d.note||"",
+    aiLimitUsd:d.aiLimitUsd??10,seatsOverride:d.seatsOverride||null,crmOverride:d.crmOverride||null,note:d.note||"",permissions:{canConnectChannels:true,canEditAi:true,canManageTeam:true,canManageBilling:true,canUseCampaigns:true,canExportData:true,...(d.permissions||{})},
     tickets:extra.tickets||0,people:extra.people||[],support:extra.support||[],emails:extra.emails||[],invoices:extra.invoices||[],alerts:[],
     nextNeed:(extra.overdueInvoices>0)?"Payment is late. Contact the owner":remaining===0?"Credits are finished. Add a pack":w.status==="trial"?"Finish setup and test agent":"Monitor replies and credits",
   };
@@ -531,28 +531,96 @@ async function handleInner(req,env){
     if(path==="/api/plans"&&method==="GET")
       return json({plans:Object.values(PLANS)},200,{"Cache-Control":"public, max-age=300"});
     await ensureSchema(db);
-    if((path==="/admin"||path.startsWith("/admin/"))&&method==="GET"){
-      // Definitive v0.8.9: server-rendered admin customers. No SPA, no JS,
-      // no watchdog, no hash route. One HTML response with customers in it.
-      // Owner direction: admin no password; client dashboard stays separate.
+    if((path==="/admin"||path.startsWith("/admin/"))&&(method==="GET"||method==="POST")){
+      // Server-rendered admin (no SPA/loading). Owner direction: admin no
+      // password; client dashboard separate. v0.9.0: full manage per client.
       const mail="saad@climeam.com", name="Abdullah Al Muttaki Saad";
       let owner=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
       const userId=owner?.id||uid();
       if(owner) await run(db,"UPDATE users SET full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,disabled_at=NULL,last_login_at=?,updated_at=? WHERE id=?",name,nowIso(),nowIso(),userId);
       else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,preferences,created_at,updated_at,last_login_at) VALUES(?,?,NULL,?,1,?,?,?,?)",userId,mail,name,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso(),nowIso());
       if(!await settingGet(db,"samples_seeded_v1",null)) await seedWorkspaces({user:{id:userId}});
-      const [rows,people,token]=await Promise.all([
+      const token=await startSession(db,req,userId,null);
+      const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
+      const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.0. No loading screen.</small></p></main></body></html>`;
+      const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
+      const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
+      if(custMatch&&method==="POST"&&custMatch[2]){
+        const w=await getWorkspace(db,custMatch[1]); if(!w) return htmlResp(shell("Customer not found","<p>Customer not found.</p>"),404);
+        const f=await req.formData(); const get=(k)=>String(f.get(k)??"").trim();
+        const planKey=get("planKey"); if(PLANS[planKey]) w.plan_key=planKey;
+        const status=get("status"); if(["trial","active","past_due","paused","cancelled"].includes(status)) w.status=status;
+        w.data.credits=w.data.credits||{};
+        const num=(k,min,max)=>{const n=Number(get(k));return Number.isFinite(n)?Math.min(max,Math.max(min,n)):null;};
+        const limit=num("creditLimit",0,1000000); if(limit!==null) w.data.credits.limit=Math.round(limit);
+        const used=num("creditUsed",0,1000000); if(used!==null) w.data.credits.used=Math.round(used);
+        const wallet=num("walletUsd",0,1000000); if(wallet!==null) w.data.credits.walletUsd=Math.round(wallet*100)/100;
+        if(get("creditEndDate")) w.data.credits.creditEndDate=get("creditEndDate");
+        w.data.autoReply=f.has("autoReply");
+        w.data.billingProfile=w.data.billingProfile||{}; w.data.billingProfile.autoBilling=f.has("autoBilling");
+        w.data.widget=w.data.widget||{}; w.data.widget.enabled=f.has("widgetEnabled");
+        w.data.crmOverride=["simple","standard","advanced"].includes(get("crmLevel"))?get("crmLevel"):null;
+        const seats=num("teamSeats",0,1000); w.data.seatsOverride=seats?Math.round(seats):null;
+        const aiLimit=num("aiLimitUsd",0,100000); if(aiLimit!==null) w.data.aiLimitUsd=aiLimit;
+        w.data.note=get("note").slice(0,500);
+        // Every service explicit: checked = allowed, unchecked = blocked.
+        w.data.serviceOverrides=Object.fromEntries(SERVICE_KEYS.map(k=>[k,f.has("service_"+k)]));
+        w.data.permissions=Object.fromEntries(PERMS.map(([k])=>[k,f.has("perm_"+k)]));
+        await saveWorkspace(db,w);
+        // Member role permissions
+        const members=await all(db,"SELECT id FROM members WHERE workspace_id=?",w.id);
+        for(const m of members){ const role=get("role_"+m.id); if(["owner","admin","agent","viewer"].includes(role)) await run(db,"UPDATE members SET role=? WHERE id=? AND workspace_id=?",role,m.id,w.id); }
+        await audit(db,{user:{id:userId}},"admin_customer_managed",w.id,{planKey:w.plan_key,status:w.status,services:w.data.serviceOverrides,permissions:w.data.permissions});
+        return new Response(null,{status:303,headers:{Location:"/admin/customer/"+w.id+"?saved=1","Cache-Control":"no-store","Set-Cookie":cookieHeader(token)}});
+      }
+      if(custMatch&&method==="GET"){
+        const w=await getWorkspace(db,custMatch[1]); if(!w) return htmlResp(shell("Customer not found","<p>Customer not found. <a href=\"/admin/customers\">Back to customers</a></p>"),404);
+        const view=workspaceView(w,0); const d=w.data||{},c=d.credits||{};
+        const people=await all(db,"SELECT m.id,u.full_name AS name,u.email,m.role FROM members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY u.full_name",w.id);
+        const sel=(cur,opts)=>opts.map(([v,l])=>`<option value="${esc(v)}"${v===cur?" selected":""}>${esc(l)}</option>`).join("");
+        const serviceChecks=view.services.map(x=>`<label class="check"><input type="checkbox" name="service_${esc(x.service)}"${x.allowed?" checked":""}> ${esc(LABELS[x.service]||x.service)} <small>(${esc(x.source.replaceAll("_"," "))})</small></label>`).join("");
+        const permChecks=PERMS.map(([k,l])=>`<label class="check"><input type="checkbox" name="perm_${k}"${view.permissions[k]?" checked":""}> ${l}</label>`).join("");
+        const peopleRows=people.length?people.map(p=>`<tr><td><b>${esc(p.name||"")}</b><br><small>${esc(p.email)}</small></td><td><select name="role_${esc(p.id)}">${sel(p.role,[["owner","Owner - full work"],["admin","Admin - manage work"],["agent","Agent - reply and work"],["viewer","Viewer - read only"]])}</select></td></tr>`).join(""):"<tr><td colspan=2>No people yet.</td></tr>";
+        const inner=`${url.searchParams.get("saved")?'<p class="ok"><b>Saved.</b> Services, permissions, credits, plan and status are updated for this client.</p>':""}
+        <p><a href="/admin/customers">&larr; All customers</a></p>
+        <form method="post" action="/admin/customer/${esc(w.id)}/save">
+        <section class="panel"><h2>${esc(w.business_name)}</h2><p><small>${esc(d.billingProfile?.billingEmail||"")} · ${esc(w.subdomain||"")}</small></p>
+        <div class="grid">
+        <label>Plan<select name="planKey">${sel(w.plan_key,Object.values(PLANS).map(p=>[p.key,p.name+" - $"+p.priceUsdMonthly+"/month"]))}</select></label>
+        <label>Status<select name="status">${sel(w.status,[["trial","Trial"],["active","Active"],["past_due","Past due"],["paused","Paused"],["cancelled","Cancelled"]])}</select></label>
+        <label>Credit limit<input type="number" name="creditLimit" min="0" value="${esc(c.limit??view.credits.limit)}"></label>
+        <label>Credits used<input type="number" name="creditUsed" min="0" value="${esc(c.used||0)}"></label>
+        <label>WhatsApp wallet USD<input type="number" name="walletUsd" min="0" step="0.01" value="${esc(c.walletUsd||0)}"></label>
+        <label>Credit end date<input type="text" name="creditEndDate" value="${esc(c.creditEndDate||"")}"></label>
+        <label>CRM level<select name="crmLevel">${sel(d.crmOverride||"",[["","From plan"],["simple","Simple CRM"],["standard","Standard CRM"],["advanced","Advanced CRM"]])}</select></label>
+        <label>Team seats (0 = plan)<input type="number" name="teamSeats" min="0" value="${esc(d.seatsOverride||0)}"></label>
+        <label>AI limit USD/month<input type="number" name="aiLimitUsd" min="0" step="0.01" value="${esc(d.aiLimitUsd??10)}"></label>
+        </div>
+        <div class="grid" style="margin-top:12px">
+        <label class="check"><input type="checkbox" name="autoReply"${d.autoReply!==false?" checked":""}> AI auto reply on</label>
+        <label class="check"><input type="checkbox" name="autoBilling"${d.billingProfile?.autoBilling!==false?" checked":""}> Auto billing on</label>
+        <label class="check"><input type="checkbox" name="widgetEnabled"${d.widget?.enabled!==false?" checked":""}> Website chat widget on</label>
+        </div>
+        <label>Staff note<textarea name="note" rows="2">${esc(d.note||"")}</textarea></label></section>
+        <section class="panel"><h2>Services this client gets</h2><p>Tick = client can use it. Untick = blocked, even if plan includes it. Save works at once.</p><div class="grid">${serviceChecks}</div></section>
+        <section class="panel"><h2>Work permissions</h2><p>What this client workspace is allowed to do.</p><div class="grid">${permChecks}</div>
+        <h3>People and roles</h3><table><thead><tr><th>Person</th><th>Permission role</th></tr></thead><tbody>${peopleRows}</tbody></table></section>
+        <button type="submit">Save all changes</button>
+        </form>`;
+        return htmlResp(shell("Manage "+w.business_name,inner));
+      }
+      const [rows,people]=await Promise.all([
         all(db,"SELECT id,business_name,plan_key,status,data,created_at FROM workspaces ORDER BY created_at DESC LIMIT 500"),
-        all(db,"SELECT m.workspace_id,u.full_name AS name,u.email,m.role FROM members m JOIN users u ON u.id=m.user_id"),
-        startSession(db,req,userId,null)]);
+        all(db,"SELECT m.workspace_id,u.full_name AS name,u.email,m.role FROM members m JOIN users u ON u.id=m.user_id")]);
       const ppl={}; for(const x of people){(ppl[x.workspace_id]=ppl[x.workspace_id]||[]).push(x);}
       const customers=rows.map(r=>{const d=J(r.data,{}),c=d.credits||{},plan=PLANS[r.plan_key]||PLANS.starter;return {...r,plan:plan.name,used:c.used||0,limit:c.limit??plan.conversationsPerMonth,left:Math.max(0,(c.limit??plan.conversationsPerMonth)-(c.used||0)),wallet:c.walletUsd||0,email:d.billingProfile?.billingEmail||"",people:ppl[r.id]||[]};});
       const trials=customers.filter(c=>c.status==="trial").length;
       const section=path.replace(/^\/admin\/?/,"")||"customers";
       const title=section==="overview"?"Overview":section==="billing"?"Billing":section==="settings"?"Setup":"Customers";
-      const tr=customers.map(c=>`<tr><td><b>${esc(c.business_name)}</b><br><small>${esc(c.email||c.people[0]?.email||"")}</small></td><td>${esc(c.plan)}</td><td>${esc(c.status)}</td><td>${c.used} / ${c.limit}<br><small>${c.left} left</small></td><td>$${Number(c.wallet).toFixed(2)}</td><td>${esc(c.people.map(p=>p.name+" ("+p.role+")").join(", ")||"-")}</td><td><a href="/admin.html#/company/customer/${esc(c.id)}">Open</a></td></tr>`).join("");
-      const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a><a href="/admin.html#/company/customers">Full admin app</a></nav><main><h1>${title}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and see every customer. Do not share this link.</p><div class="cards"><div class="card"><b>${customers.length}</b>Customers</div><div class="card"><b>${trials}</b>Free trials</div><div class="card"><b>${customers.filter(c=>c.status==="active").length}</b>Active</div></div><h2>Customers</h2>${customers.length?`<table><thead><tr><th>Customer</th><th>Plan</th><th>Status</th><th>Credits</th><th>Wallet</th><th>People</th><th></th></tr></thead><tbody>${tr}</tbody></table>`:"<p>No customers yet.</p>"}<p><small>Server-rendered admin v0.8.9. No loading screen. Refresh shows latest customers.</small></p></main></body></html>`;
-      return new Response(html,{status:200,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
+      const tr=customers.map(c=>`<tr><td><b>${esc(c.business_name)}</b><br><small>${esc(c.email||c.people[0]?.email||"")}</small></td><td>${esc(c.plan)}</td><td>${esc(c.status)}</td><td>${c.used} / ${c.limit}<br><small>${c.left} left</small></td><td>$${Number(c.wallet).toFixed(2)}</td><td>${esc(c.people.map(p=>p.name+" ("+p.role+")").join(", ")||"-")}</td><td><a class="btn" href="/admin/customer/${esc(c.id)}">Manage</a></td></tr>`).join("");
+      const inner=`<div class="cards"><div class="card"><b>${customers.length}</b>Customers</div><div class="card"><b>${trials}</b>Free trials</div><div class="card"><b>${customers.filter(c=>c.status==="active").length}</b>Active</div></div><h2>Customers</h2><p>Click <b>Manage</b> to control services, permissions, credits, plan and status for each client.</p>${customers.length?`<table><thead><tr><th>Customer</th><th>Plan</th><th>Status</th><th>Credits</th><th>Wallet</th><th>People</th><th></th></tr></thead><tbody>${tr}</tbody></table>`:"<p>No customers yet.</p>"}`;
+      return htmlResp(shell(title,inner));
     }
     // Meta webhook (before body parse)
     if(path==="/webhooks/meta"&&method==="GET"){

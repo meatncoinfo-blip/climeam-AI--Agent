@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.9-cloudflare-admin-server-rendered" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.0-cloudflare-admin-manage-customer" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -44,11 +44,25 @@ check("admin dashboard", Array.isArray(dash.data.customers) && dash.data.custome
 const adminPage = await call("GET", "/admin/customers");
 check("server-rendered admin customers no SPA", adminPage.status===200 && String(adminPage.data).includes("Company Admin") && String(adminPage.data).includes("Customers") && !String(adminPage.data).includes("Loading"), String(adminPage.data).slice(0,200));
 check("server admin shows Meat & Co.", String(adminPage.data).includes("Meat &amp; Co."), String(adminPage.data).slice(0,300));
+check("server admin Manage button", String(adminPage.data).includes("/admin/customer/") && String(adminPage.data).includes("Manage"));
 const meat = dash.data.customers.find(c => c.workspace.businessName === "Meat & Co.");
 check("Meat & Co. 300 credits", meat && meat.credits.limit === 300 && meat.credits.remaining === 300, JSON.stringify(meat?.credits));
 const premier = dash.data.customers.find(c => c.workspace.businessName === "Premier Pro Demo");
 check("Premier Pro 2000 credits", premier && premier.workspace.planKey === "pro" && premier.credits.limit === 2000, JSON.stringify(premier?.credits));
 check("Premier all service access", premier && premier.services.length >= 36 && premier.services.every(x => x.allowed), JSON.stringify(premier?.services?.filter(x=>!x.allowed)));
+// v0.9.0 full admin manage per client (server page + form save)
+const managePage = await call("GET", "/admin/customer/" + meat.workspace.id);
+check("admin manage page services+permissions", managePage.status===200 && String(managePage.data).includes("Services this client gets") && String(managePage.data).includes("Work permissions") && String(managePage.data).includes("Save all changes") && String(managePage.data).includes('name="service_whatsapp"'), String(managePage.data).slice(0,200));
+const form = new URLSearchParams({planKey:"growth",status:"active",creditLimit:"1500",creditUsed:"25",walletUsd:"12.50",creditEndDate:"2027-03-01",crmLevel:"advanced",teamSeats:"7",aiLimitUsd:"25",note:"VIP test",autoReply:"on",autoBilling:"on",widgetEnabled:"on",service_whatsapp:"on",service_booking:"on",perm_canConnectChannels:"on",perm_canEditAi:"on"});
+const saveRes = await fetch(BASE + "/admin/customer/" + meat.workspace.id + "/save", {method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:form,redirect:"manual"});
+check("admin manage save redirects saved", saveRes.status===303 && (saveRes.headers.get("location")||"").includes("saved=1"), saveRes.status+" "+saveRes.headers.get("location"));
+const dash2 = await call("GET", "/api/admin/dashboard", null, admin);
+const meat2 = dash2.data.customers.find(c => c.workspace.id === meat.workspace.id);
+check("manage saved plan/status/credits", meat2.workspace.planKey==="growth" && meat2.workspace.status==="active" && meat2.credits.limit===1500 && meat2.credits.used===25 && meat2.credits.walletUsd===12.5, JSON.stringify(meat2?.credits));
+check("manage saved services toggle", meat2.services.find(x=>x.service==="whatsapp").allowed===true && meat2.services.find(x=>x.service==="instagram").allowed===false && meat2.services.find(x=>x.service==="booking").allowed===true, JSON.stringify(meat2?.services?.slice(0,5)));
+check("manage saved permissions", meat2.permissions.canConnectChannels===true && meat2.permissions.canManageBilling===false && meat2.permissions.canUseCampaigns===false, JSON.stringify(meat2?.permissions));
+check("manage saved limits", meat2.crmOverride==="advanced" && meat2.seatsOverride===7 && meat2.aiLimitUsd===25 && meat2.note==="VIP test", JSON.stringify({crm:meat2.crmOverride,seats:meat2.seatsOverride,ai:meat2.aiLimitUsd,note:meat2.note}));
+
 // v0.8.7 owner direction: admin opens with NO password/code/token at all.
 const openAdmin = await call("POST", "/api/admin/open", {});
 check("admin opens no password", openAdmin.status === 200 && openAdmin.data.adminNoPassword === true && Boolean(openAdmin.data.sessionToken) && openAdmin.data.signedIn && openAdmin.data.user.isCompanyAdmin && openAdmin.data.user.email === "saad@climeam.com", JSON.stringify(openAdmin.data).slice(0,200));

@@ -1,3 +1,11 @@
+## 0.9.0 - Full admin manage per client
+- Why owner could not manage: server customers page was read-only list; Open went to SPA. Backend service/credit/plan routes existed but no manage screen.
+- Customers list now has Manage button per client -> /admin/customer/<id> server page, no SPA/loading.
+- Manage: plan, status, credit limit/used/end date, wallet, CRM level, team seats, AI limit, staff note, auto reply, auto billing, widget.
+- Services: all service toggles explicit (tick allowed, untick blocked even if plan includes), saved to serviceOverrides.
+- Permissions: workspace work permissions (connect channels, edit AI, manage team/billing, campaigns, export) + people role selects (owner/admin/agent/viewer), saved backend + audit log.
+- Tests: 76 passed, 0 failed local mock D1 + mock Workers AI.
+
 ## 0.8.9 - Server-rendered admin customers (definitive stuck-loop fix)
 - Live diagnosis: API healthy/fast (health ~0.6s, admin/open ~1.4s, customers ~1.1s, 5 customers, 28KB). SPA hash/watchdog/session flow was the stuck point.
 - /admin and /admin/customers now server-render customers HTML in one response. No SPA, no JS, no hash route, no watchdog, no loading screen.
