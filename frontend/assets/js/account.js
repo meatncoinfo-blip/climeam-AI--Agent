@@ -39,25 +39,32 @@
     var ready = (r && r.signedIn && r.user) ? Promise.resolve() : A.refresh().then(function () {
       if (!A.me.signedIn) return new Promise(function (res) { setTimeout(res, 350); }).then(function () { return A.refresh(true); });
     });
-    return ready.then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Admin did not open. Tap Open admin again, or reload this page.', fields: {} }; A.toast('Opening admin dashboard...'); return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+    return ready.then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Admin did not open. Tap Open admin again, or reload this page.', fields: {} }; A.toast('Opening admin dashboard...'); return A.go(/^#\/company\/(customers|customer|billing|requests|customize|log|settings|overview)/.test(win.location.hash||'') && win.location.hash !== '#/company/overview' ? win.location.hash : '#/company/customers'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/customers'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
   // Owner direction: no password work in admin. /admin opens directly.
-  A.openAdmin = function () { return A.raw('POST', '/api/admin/open', {}).then(enter); };
+  var adminOpening = null;
+  A.openAdmin = function () {
+    // Single flight: start.js and the sign-in screen both asked to open
+    // admin, creating two sessions racing each other (dashboard 401 loop).
+    if (adminOpening) return adminOpening;
+    adminOpening = A.raw('POST', '/api/admin/open', {}).then(enter).catch(function (e) { adminOpening = null; win.__adminOpening = false; throw e; });
+    return adminOpening;
+  };
 
   // ---------- Sign in, create account, links ----------
-  function authPage(title, nodes) { var box = h('div', { class: 'auth-card', id: 'authBox' }, nodes); if (win.ADMIN_PAGE) { doc.body.className = 'site'; doc.getElementById('top').replaceChildren(h('header', { class: 'site-head' }, h('div', { class: 'wrap head-row' }, h('span', { class: 'brand' }, A.logo(), A.logo(true)), h('span', { class: 'staff-tag' }, 'Company Dashboard')))); doc.getElementById('bottom').replaceChildren(); A.show(title, [h('div', { class: 'auth-wrap' }, box)], 'site-main'); } else A.sitePage('#/signin', title, [h('div', { class: 'auth-wrap' }, box)]); }
+  function authPage(title, nodes) { var box = h('div', { class: 'auth-card', id: 'authBox' }, nodes); if (win.ADMIN_PAGE) { doc.body.className = 'site'; doc.getElementById('top').replaceChildren(h('header', { class: 'site-head' }, h('div', { class: 'wrap head-row' }, h('span', { class: 'brand' }, A.logo(), A.logo(true)), h('span', { class: 'staff-tag' }, 'Company Admin - All clients')))); doc.getElementById('bottom').replaceChildren(); A.show(title, [h('div', { class: 'auth-wrap' }, box)], 'site-main'); } else A.sitePage('#/signin', title, [h('div', { class: 'auth-wrap' }, box)]); }
   function signIn(up, plan) {
     var me = A.me, staff = win.ADMIN_PAGE;
     if (staff) {
-      if (me.signedIn && A.authReady && me.user && me.user.isCompanyAdmin) return A.go('#/company/overview');
-      authPage('Company Admin', [h('h1', {}, 'Opening admin...'), h('p', {}, 'No password needed for the admin panel.'), A.note('warn', 'Admin password is off. Anyone with this link can open the admin panel and see every customer. Client accounts still need a password.'), btn('Open admin dashboard', function () { return A.openAdmin(); })]);
+      if (me.signedIn && A.authReady && me.user && me.user.isCompanyAdmin) return A.go('#/company/customers');
+      authPage('Company Admin', [h('h1', {}, 'Company Admin - All clients'), h('p', {}, 'Opening your customers panel. No password needed for admin.'), A.note('warn', 'Admin password is off. Anyone with this link can open admin and see every customer. Do not share this link.'), btn('Open customers panel', function () { return A.openAdmin(); }), h('p', { class: 'hint' }, 'Are you a client? ', h('a', { href: '/#/signin' }, 'Client sign in'), ' is separate and needs your password.')]);
       if (!win.__adminOpening) { win.__adminOpening = true; A.openAdmin().catch(function () { win.__adminOpening = false; }); }
       return;
     }
     /* client sign-in fields always show (live fix) */
     if (staff && me.signedIn && !me.user.isCompanyAdmin) return authPage('No access', [h('h1', {}, 'No staff access'), h('p', {}, own(me.user.email)), A.note('warn', 'This page is only for the Climeam team.'), btn('Sign out', A.signOut, 'quiet')]);
-    if (me.signedIn && A.authReady) return A.go(staff ? '#/company/overview' : '#/app/home');
+    if (me.signedIn && A.authReady) return A.go(staff ? '#/company/customers' : '#/app/home');
     // Signed in with the temporary password from the email. The server opens nothing until an own password is saved.
     if (me.firstPassword) return authPage('Choose your password', [h('h1', {}, 'Choose your own password'), h('p', {}, own(me.firstPassword.email)), h('p', {}, 'The temporary password stops working after this step.'),
       form([field('New password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Save and open my dashboard', function (d) { return A.raw('POST', '/api/auth/first-password', d).then(enter); }),
@@ -72,7 +79,7 @@
           'Create account', function (d) { d.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; return A.raw('POST', '/api/auth/register', d).then(function () { var s = win.ClimeamTheme.get(); return A.raw('PATCH', '/api/account/preferences', { language: I.get(), palette: s.palette, colorMode: s.mode, timezone: d.timezone }).catch(function () {}); }).then(enter); }),
         h('p', { class: 'small' }, 'Read the ', h('a', { href: '#/policies/terms' }, 'terms'), ' and the ', h('a', { href: '#/policies/privacy' }, 'privacy policy'), '.'), h('p', {}, 'Already have an account? ', h('a', { href: '#/signin' }, 'Sign in'))]);
     }
-    authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
+    authPage('Client sign in', [h('h1', {}, 'Client sign in'), h('p', {}, 'For client businesses only. This opens your own Client Dashboard. Company admin is separate at /admin.'),
       form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(r); }); }),
       h('p', { class: 'small' }, staff ? 'Forgot your password? Ask Muse to reset it for you. No setup token needed from you.' : 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
       staff && h('div', { id: 'adminBootstrap' }, h('p', { class: 'small' }, 'Checking first-time admin setup...'))]);
@@ -91,7 +98,7 @@
   A.industryOptions = function () { return Object.keys(win.Climeam.industries).map(function (k) { return [k, win.Climeam.industries[k].label]; }).concat([['other', 'Other']]); };
   A.signIn = signIn;
   A.route(/^\/(?:signin|login)$/, function () { signIn(false); });
-  A.route(/^\/admin(?:\/(?:login|signin))?$/, function () { win.location.href = '/admin#/company/overview'; });
+  A.route(/^\/admin(?:\/(?:login|signin))?$/, function () { win.location.href = '/admin#/company/customers'; });
   if (!win.ADMIN_PAGE) A.route(/^\/company(?:\/.*)?$/, function () { win.location.href = '/admin' + win.location.hash; });
   A.route(/^\/signup(?:\/(\w+))?$/, function (plan) { signIn(true, plan); });
   A.useLink = function (token) { linkToken = token; authPage('Open link', [A.later(A.raw('POST', '/api/auth/link/check', { token: token }), drawLink)]); };

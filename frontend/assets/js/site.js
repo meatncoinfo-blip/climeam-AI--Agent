@@ -9,7 +9,7 @@
   // ---------- Header, footer and phone menu ----------
   A.frame = function (now) {
     var v = A.siteNow(), MENU = menuNow(v); A.wear('site', v);
-    var signed = A.me.signedIn, isAdmin = signed && A.me.user && A.me.user.isCompanyAdmin, hasWs = signed && (A.me.workspaceId || (A.me.workspaces && A.me.workspaces.length)), account = !signed ? ['#/signin', 'Sign in'] : isAdmin && !hasWs ? ['/admin#/company/overview', 'Admin dashboard'] : ['#/app/home', 'My dashboard'];
+    var signed = A.me.signedIn, isAdmin = signed && A.me.user && A.me.user.isCompanyAdmin, hasWs = signed && (A.me.workspaceId || (A.me.workspaces && A.me.workspaces.length)), account = !signed ? ['#/signin', 'Sign in'] : isAdmin && !hasWs ? ['/admin#/company/customers', 'Admin dashboard'] : ['#/app/home', 'My dashboard'];
     function link(x) { return h('a', { href: x[0], 'aria-current': x[0] === now ? 'page' : null }, x[1]); }
     doc.body.className = 'site';
     doc.getElementById('top').replaceChildren(A.notice(v.notice, 'site-notice') || '', h('header', { class: 'site-head' }, h('div', { class: 'wrap head-row' }, h('a', { class: 'brand', href: '#/', 'aria-label': 'Climeam, home page' }, logo(), logo(true)),

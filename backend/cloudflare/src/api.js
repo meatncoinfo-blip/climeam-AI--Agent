@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.8.7-cloudflare-admin-no-password";
+export const VERSION = "0.8.8-cloudflare-admin-customers-fast";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -271,8 +271,7 @@ async function startSession(db,req,userId,workspaceId){
   const token=token32(), hash=await sha256hex(token);
   await run(db,"INSERT INTO sessions(id,token_hash,user_id,workspace_id,ip_address,user_agent,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)",
     uid(),hash,userId,workspaceId,req.headers.get("cf-connecting-ip")||null,(req.headers.get("user-agent")||"").slice(0,300),addDays(0,30),nowIso());
-  await run(db,"DELETE FROM sessions WHERE expires_at<?",nowIso()).catch(()=>{});
-  return token;
+  return token; // expired sessions are rejected on load; deleting them here cost a D1 round trip on every open
 }
 async function loadCtx(db,req){
   // Try Bearer first, then the cookie. A stale localStorage token must not
@@ -304,8 +303,9 @@ async function loadCtx(db,req){
   };
 }
 async function mePayload(db,userId,token,workspaceId){
-  const u=await one(db,"SELECT id,email,full_name,is_company_admin,mfa_enabled_at,temporary_password_until,preferences FROM users WHERE id=?",userId);
-  const mem=await all(db,"SELECT m.workspace_id AS id,m.role,w.business_name AS name,w.plan_key AS plan,w.status,w.subdomain FROM members m JOIN workspaces w ON w.id=m.workspace_id WHERE m.user_id=? ORDER BY w.business_name",userId);
+  const [u,mem]=await Promise.all([
+    one(db,"SELECT id,email,full_name,is_company_admin,mfa_enabled_at,temporary_password_until,preferences FROM users WHERE id=?",userId),
+    all(db,"SELECT m.workspace_id AS id,m.role,w.business_name AS name,w.plan_key AS plan,w.status,w.subdomain FROM members m JOIN workspaces w ON w.id=m.workspace_id WHERE m.user_id=? ORDER BY w.business_name",userId)]);
   const active=mem.find(m=>m.id===workspaceId)||mem[0];
   return {signedIn:true,sessionToken:token,firstPassword:u.temporary_password_until&&new Date(u.temporary_password_until)>new Date()?{email:u.email}:null,user:{id:u.id,email:u.email,name:u.full_name,isCompanyAdmin:Boolean(u.is_company_admin),mfaEnabled:Boolean(u.mfa_enabled_at),mfaVerified:true},workspaces:mem,workspaceId:active?.id||null,role:active?.role||null,visit:null,adminNeedsMfa:false,preferences:J(u.preferences,null)};
 }
@@ -647,6 +647,10 @@ async function handleInner(req,env){
     }
 
     async function seedWorkspaces(ctx){
+      // Fast path (v0.8.8): once samples are seeded, never re-check/rewrite
+      // them on every admin open. That was ~8 sequential D1 round trips and
+      // made /admin/open take 3.3s live, so overview looked stuck loading.
+      if(await settingGet(db,"samples_seeded_v1",null)) return [];
       const existing=await all(db,"SELECT id,business_name FROM workspaces");
       const made=[];
       let meatRow=existing.find(w=>w.business_name==="Meat & Co.");
@@ -694,6 +698,7 @@ async function handleInner(req,env){
         await createWorkspace(db,{business:"Pilot Test Clinic",mail:"clinic@example.com",industry:"clinic",zone:"Australia/Sydney"});
         made.push("Pilot Test Clinic");
       }
+      await settingPut(db,"samples_seeded_v1",{at:nowIso(),made});
       await audit(db,ctx,"seed_workspaces",null,{made});
       return made;
     }
@@ -742,15 +747,18 @@ async function handleInner(req,env){
       // the full company dashboard and every customer workspace. Client
       // accounts are unchanged and still need their own password.
       const mail="saad@climeam.com", name="Abdullah Al Muttaki Saad";
-      const existingUser=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
-      const userId=existingUser?.id||uid();
-      if(existingUser) await run(db,"UPDATE users SET full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,temporary_password_until=NULL,disabled_at=NULL,last_login_at=?,updated_at=? WHERE id=?",name,nowIso(),nowIso(),userId);
+      // v0.8.8 fast open: one combined read (owner id + seeded flag + first
+      // workspace), skip seeding once done, session+audit in parallel.
+      // Before: ~12 sequential D1 round trips = 3.3s live, overview stuck.
+      const probe=await one(db,"SELECT (SELECT id FROM users WHERE email=? COLLATE NOCASE) AS uid,(SELECT data FROM settings WHERE key='samples_seeded_v1') AS seeded,(SELECT workspace_id FROM members WHERE user_id=(SELECT id FROM users WHERE email=? COLLATE NOCASE) ORDER BY created_at LIMIT 1) AS wid",mail,mail);
+      const userId=probe?.uid||uid();
+      if(probe?.uid) await run(db,"UPDATE users SET full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,disabled_at=NULL,last_login_at=?,updated_at=? WHERE id=?",name,nowIso(),nowIso(),userId);
       else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,preferences,created_at,updated_at,last_login_at) VALUES(?,?,NULL,?,1,?,?,?,?)",
         userId,mail,name,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso(),nowIso());
-      const made=await seedWorkspaces({user:{id:userId}});
-      const mem=await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId);
-      const token=await startSession(db,req,userId,mem?.workspace_id||null);
-      await audit(db,{user:{id:userId}},"company_admin_opened_no_password",null,{ip:ip||null});
+      const made=probe?.seeded?[]:await seedWorkspaces({user:{id:userId}});
+      const wid=probe?.wid||(await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId))?.workspace_id||null;
+      const [token]=await Promise.all([startSession(db,req,userId,wid),audit(db,{user:{id:userId}},"company_admin_opened_no_password",null,{ip:ip||null})]);
+      const mem={workspace_id:wid};
       return json({ok:true,adminNoPassword:true,warning:"Admin password is off. Anyone with this link can open the admin panel.",seeded:made,...await mePayload(db,userId,token,mem?.workspace_id||null)},200,{"Set-Cookie":cookieHeader(token)});
     }
     if(path==="/api/admin/bootstrap/status"&&method==="GET"){

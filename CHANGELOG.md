@@ -1,3 +1,10 @@
+## 0.8.8 - Admin customers panel fast + admin/client separate
+- Root cause stuck Overview: /admin waited auth/me, then admin/open (3.3s live, ~12 sequential D1 trips incl. re-seeding samples every open), then dashboard. Duplicate open calls raced sessions. Opening shell had no watchdog.
+- Backend: admin/open one combined read, seeding skipped once done (samples_seeded_v1), session+audit parallel, mePayload parallel, no expired-session delete per open.
+- Admin home is now Customers panel (/admin -> #/company/customers), nav Customers first, header "Company Admin - All clients".
+- Client separate: Client sign in at /#/signin (password), Client Dashboard at /#/app/home with clear header. Admin no password.
+- Single-flight openAdmin, 8s opening watchdog with Try again, dashboard watchdog 10s.
+
 ## 0.8.7 - Admin panel opens with no password (owner direction)
 
 - Owner said 2027-01-01: no password work in the admin panel. `/admin` now opens the company dashboard directly: the page reuses a valid admin session or calls new `POST /api/admin/open`, which creates the owner admin session with no password, code or token, seeds Meat & Co. + Premier Pro Demo + Pilot Test Clinic, and audit-logs `company_admin_opened_no_password`.

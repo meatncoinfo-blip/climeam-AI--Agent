@@ -38,14 +38,15 @@
     // WARNING: anyone with the admin link can open it. Clients still
     // sign in with a password on the normal site.
     var hash = win.location.hash || '';
-    if (!/^#\/(company|account|app)/.test(hash)) {
-      history.replaceState(null, '', win.location.pathname + '#/company/overview');
+    // Admin home is the Customers panel: owner wants to see clients first.
+    if (!/^#\/(company|account)/.test(hash)) {
+      history.replaceState(null, '', win.location.pathname + '#/company/customers');
     }
-    A.render(); // company route shows its opening shell while auth is pending
-    A.refresh().then(function () {
-      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) { A.render(true); return; }
-      return A.openAdmin();
-    }).catch(function () { A.go('#/signin'); });
+    A.render(); // opening shell with watchdog while admin session opens
+    // No password and no auth/me wait first: one open call returns the
+    // signed-in admin. Waiting on refresh() then open() then dashboard
+    // stacked three slow calls and looked stuck on Overview (v0.8.7).
+    A.openAdmin().catch(function () { A.go('#/signin'); });
     A.loadSite();
     return;
   }
