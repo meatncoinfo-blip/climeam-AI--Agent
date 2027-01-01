@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.8.5-cloudflare-login-redirect-fix";
+export const VERSION = "0.8.6-cloudflare-meta-send-email-adapter";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -461,6 +461,34 @@ async function saveMetaChannel(db,env,workspaceId,type,externalId,displayName,to
   return docPut(db,"channels",workspaceId,{...(existing||{}),type,externalId:String(externalId),displayName:displayName||null,
     status:"connected",config:{...extra,encryptedToken,connectedAt:nowIso(),tokenHint:"encrypted server side"},error:null});
 }
+async function decryptToken(env,enc){
+  if(!enc?.data||!enc?.iv) err(503,"meta_setup_required","Channel token is missing. Connect the channel again.");
+  const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(enc.iv)},await metaKey(env),unb64(enc.data));
+  return new TextDecoder().decode(plain);
+}
+// Outbound Meta send: this was missing before v0.8.6, so webhook messages were
+// saved but no AI or human reply could ever reach WhatsApp/Facebook/Instagram.
+async function sendMetaMessage(env,channel,recipientId,text){
+  const token=await decryptToken(env,channel.config?.encryptedToken);
+  const body=channel.type==="whatsapp"
+    ? {messaging_product:"whatsapp",recipient_type:"individual",to:String(recipientId),type:"text",text:{body:String(text).slice(0,4096)}}
+    : {recipient:{id:String(recipientId)},messaging_type:"RESPONSE",message:{text:String(text).slice(0,2000)}};
+  const target=channel.type==="whatsapp"?`/${channel.externalId}/messages`:`/${channel.config?.pageId||channel.externalId}/messages`;
+  const data=await graph(env,target,token,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  return data.messages?.[0]?.id||data.message_id||null;
+}
+const emailReady=(env)=>Boolean(env.EMAIL_PROVIDER_API_KEY&&env.EMAIL_FROM);
+// Email adapter (Resend API). Needs EMAIL_PROVIDER_API_KEY + EMAIL_FROM secrets
+// and a verified sending domain (SPF/DKIM). Without them, honestly not sent.
+async function sendEmail(env,{to,subject,text}){
+  if(!emailReady(env)||!to) return {sent:false,reason:"email_not_connected"};
+  const r=await fetch("https://api.resend.com/emails",{method:"POST",
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.EMAIL_PROVIDER_API_KEY},
+    body:JSON.stringify({from:env.EMAIL_FROM,to:[to],subject,text})});
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok) return {sent:false,reason:data?.message||("email_http_"+r.status)};
+  return {sent:true,id:data.id||null};
+}
 async function hmacHex(secret,raw){
   const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
   const mac=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(raw));
@@ -495,6 +523,8 @@ async function handleInner(req,env){
         metaAppId:metaAppId(env),metaOauthReady:metaOauthReady(env),metaWebhookReady:metaWebhookReady(env),
         aiProvider:aiProvider(env),aiModel:aiModel(env),aiFallback:env.AI?.run?(env.GEMINI_API_KEY?"gemini_then_rule_based":"rule_based"):env.GEMINI_API_KEY?"rule_based":null,
         database,dbMs:Date.now()-t0,time:nowIso(),
+        connections:{database:database==="connected",ai:aiConnected(env),metaOauth:metaOauthReady(env),metaWebhook:metaWebhookReady(env),
+          email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),ownerRecovery:ownerRecoveryEnabled(env)},
         urls:{app:base0,webhook:base0+"/webhooks/meta",metaCallback:base0+"/api/channels/meta/callback",privacy:base0+"/privacy.html",dataDeletion:base0+"/data-deletion.html"}},database==="connected"?200:503);
     }
     if(path==="/api/plans"&&method==="GET")
@@ -543,6 +573,23 @@ async function handleInner(req,env){
         conv.status="open"; conv.unread=(conv.unread||0)+1; conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
         contact.lastContactAt=nowIso(); await docPut(db,"contacts",workspaceId,contact);
         saved++;
+        // Auto AI reply back to the customer on the same Meta channel.
+        try{
+          const w=await getWorkspace(db,workspaceId);
+          if(w&&w.data.autoReply!==false&&!conv.aiPaused&&(w.data.credits?.used||0)<(w.data.credits?.limit||0)){
+            const hist=(await docList(db,"messages",workspaceId,1000)).filter(m=>m.conversationId===conv.id)
+              .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))).slice(-11,-1).map(m=>({from:m.from,text:m.text}));
+            const out=await aiReply(env,db,w,String(e.body).slice(0,4000),hist);
+            let delivery="sent",providerId=null;
+            try{ providerId=await sendMetaMessage(env,ch,e.senderId,out.reply); }
+            catch(sendErr){ delivery="not_connected"; conv.humanReason="Meta send failed: "+String(sendErr.message||sendErr).slice(0,200); }
+            await docPut(db,"messages",workspaceId,{conversationId:conv.id,from:"ai",text:out.reply,
+              by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery,providerMessageId:providerId});
+            if(delivery==="sent"){ w.data.credits.used=(w.data.credits.used||0)+1; w.data.credits.aiReplies=(w.data.credits.aiReplies||0)+1; await saveWorkspace(db,w); }
+            if(out.needsHuman){ conv.status="needs_human"; conv.humanReason=conv.humanReason||"AI needs human help"; }
+            conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
+          }
+        }catch{ /* webhook must still return 200 so Meta does not retry-storm */ }
       }
       return json({ok:true,received:events.length,saved});
     }
@@ -956,7 +1003,7 @@ async function handleInner(req,env){
         businessName:c.workspace.businessName,workspaceId:c.workspace.id,
         text:c.overdueInvoices>0?"Invoice overdue":"Credits finished"}));
       return json({totals,customers,alerts,enquiries:enquiries.filter(e=>!e.handled).length,
-        connected:{ai:aiConnected(env),aiProvider:aiProvider(env),email:Boolean(env.EMAIL_PROVIDER_API_KEY),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),meta:metaOauthReady(env),worker:nowIso()},
+        connected:{ai:aiConnected(env),aiProvider:aiProvider(env),email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),meta:metaOauthReady(env),worker:nowIso()},
         auditLogs:auditRows.map(a=>({action:a.action,actor:a.actor,business:a.business,detail:J(a.detail,{}),at:a.at}))});
     }
     if(path==="/api/admin/seed"&&method==="POST"){
@@ -983,7 +1030,7 @@ async function handleInner(req,env){
         billing,payments:{stripe:env.STRIPE_SECRET_KEY?{hint:"server secret",live:true,server:true}:null,
           paypal:env.PAYPAL_CLIENT_ID?{hint:"server secret",live:true,webhook:false}:null,
           payoneer,webhooks:{stripe:base+"/webhooks/stripe",paypal:base+"/webhooks/paypal",events:{stripe:[],paypal:[]}}},
-        connected:{email:Boolean(env.EMAIL_PROVIDER_API_KEY),ai:aiConnected(env),aiProvider:aiProvider(env),meta:metaOauthReady(env)},
+        connected:{email:emailReady(env),ai:aiConnected(env),aiProvider:aiProvider(env),meta:metaOauthReady(env)},
         schedule:{invoiceDaysBefore:7,reminderDaysBefore:3,retryDays:[1,3,6,10],graceDays:7},
         kinds:["invoice","reminder","receipt","failed","credit_low"],
         ai:{provider:aiProvider(env),model:aiModel(env),hint:env.AI?.run?"Cloudflare Workers AI connected by AI binding":env.GEMINI_API_KEY?"Gemini connected by server secret":null}});
@@ -1004,7 +1051,8 @@ async function handleInner(req,env){
     }
     if(path==="/api/admin/test-email"&&method==="POST"){
       requireAdmin(ctx);
-      return json({error:"not_connected",message:"Email service is not connected yet. No test email was sent."},501);
+      const r=await sendEmail(env,{to:emailOf(body.email||ctx.user.email),subject:"Climeam test email",text:"Climeam email service is connected."});
+      return r.sent?json({ok:true,sent:true}):json({error:"not_connected",message:"Email not sent: "+r.reason+". Set EMAIL_PROVIDER_API_KEY and EMAIL_FROM in Cloudflare and verify the sending domain."},501);
     }
     if(path==="/api/admin/coupons"&&method==="POST"){
       requireAdmin(ctx);
@@ -1086,7 +1134,8 @@ async function handleInner(req,env){
     }
     if(path==="/api/admin/billing-email/test"&&method==="POST"){
       requireAdmin(ctx);
-      return json({error:"not_connected",message:"Billing email provider is not connected yet. No email was sent."},501);
+      const r=await sendEmail(env,{to:emailOf(body.email||ctx.user.email),subject:"Climeam billing test email",text:"Climeam billing email service is connected."});
+      return r.sent?json({ok:true,sent:true}):json({error:"not_connected",message:"Billing email not sent: "+r.reason+". Set EMAIL_PROVIDER_API_KEY and EMAIL_FROM in Cloudflare and verify the sending domain."},501);
     }
     async function makeResetLink(userId,email){
       const tok=token32();
@@ -1784,13 +1833,18 @@ async function handleInner(req,env){
           client_id:metaAppId(env),client_secret:env.META_APP_SECRET||"",redirect_uri:base+"/api/channels/meta/callback",code}).toString());
         const tokData=await tokRes.json().catch(()=>({}));
         if(!tokRes.ok||!tokData.access_token) throw new Error(tokData?.error?.message||"Meta token exchange failed.");
-        const userToken=tokData.access_token;
+        let userToken=tokData.access_token;
+        // Exchange for long-lived token so connection does not die in ~1 hour.
+        try{ const ll=await fetch(`https://graph.facebook.com/${ver}/oauth/access_token?`+new URLSearchParams({
+          grant_type:"fb_exchange_token",client_id:metaAppId(env),client_secret:env.META_APP_SECRET||"",fb_exchange_token:userToken}).toString());
+          const lld=await ll.json().catch(()=>({})); if(ll.ok&&lld.access_token) userToken=lld.access_token; }catch{}
         if(st.channel==="whatsapp"){
           const businesses=await graph(env,"/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}",userToken);
           let found=null;
           for(const b of businesses.data||[]) for(const waba of b.owned_whatsapp_business_accounts?.data||[])
             for(const phone of waba.phone_numbers?.data||[]) if(!found) found={waba,phone};
           if(!found) throw new Error("No WhatsApp Business phone number found in this Meta account.");
+          await graph(env,`/${found.waba.id}/subscribed_apps`,userToken,{method:"POST"}).catch(()=>{});
           await saveMetaChannel(db,env,st.workspace_id,"whatsapp",found.phone.id,
             found.phone.verified_name||found.phone.display_phone_number||found.waba.name,userToken,
             {wabaId:found.waba.id,phoneNumber:found.phone.display_phone_number||null});
@@ -1801,14 +1855,14 @@ async function handleInner(req,env){
             const page=pages[0]; if(!page) throw new Error("No Facebook Page found in this Meta account.");
             await graph(env,`/${page.id}/subscribed_apps`,page.access_token,{method:"POST",
               headers:{"Content-Type":"application/x-www-form-urlencoded"},
-              body:new URLSearchParams({subscribed_fields:"messages,postbacks,deliveries,reads"})}).catch(()=>{});
+              body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks,message_deliveries,message_reads"})}).catch(()=>{});
             await saveMetaChannel(db,env,st.workspace_id,"facebook",page.id,page.name,page.access_token,{pageId:page.id});
           }else{
             const page=pages.find(p=>p.instagram_business_account);
             if(!page) throw new Error("No Instagram business account linked to a Facebook Page was found.");
             await graph(env,`/${page.id}/subscribed_apps`,page.access_token,{method:"POST",
               headers:{"Content-Type":"application/x-www-form-urlencoded"},
-              body:new URLSearchParams({subscribed_fields:"messages,postbacks"})}).catch(()=>{});
+              body:new URLSearchParams({subscribed_fields:"messages,messaging_postbacks"})}).catch(()=>{});
             await saveMetaChannel(db,env,st.workspace_id,"instagram",page.instagram_business_account.id,
               page.instagram_business_account.username||page.name,page.access_token,
               {pageId:page.id,instagramId:page.instagram_business_account.id});
@@ -1884,11 +1938,17 @@ async function handleInner(req,env){
       if(!conv) err(404,"not_found","Conversation not found.");
       if(convRoute[2]&&method==="POST"){
         const txt=text(body.text,1,4000,"text");
-        const delivery=conv.channel==="website"?"sent":"not_connected";
+        let delivery=conv.channel==="website"?"sent":"not_connected";
+        if(delivery!=="sent"){
+          const ch=(await docList(db,"channels",wid,20)).find(c=>c.type===conv.channel&&c.status==="connected");
+          const contact=await docGet(db,"contacts",conv.contactId,wid);
+          const recipient=contact?.metaSenderId||contact?.phone;
+          if(ch&&recipient){ try{ await sendMetaMessage(env,ch,recipient,txt); delivery="sent"; }catch(e){ delivery="not_connected"; } }
+        }
         const m=await docPut(db,"messages",wid,{conversationId:conv.id,from:"human",text:txt,delivery,author:ctx.user.name});
         conv.lastMessageAt=nowIso(); conv.unread=0; await docPut(db,"conversations",wid,conv);
         return json({ok:true,id:m.id,delivery,
-          message:delivery==="sent"?"Reply sent.":"Saved. Live Meta sending is not enabled yet, so this reply was not sent to the customer."});
+          message:delivery==="sent"?"Reply sent.":"Saved, but not sent. Connect this Meta channel first, or check its token."});
       }
       if(method==="GET"){
         const [contacts,msgs]=await Promise.all([docList(db,"contacts",wid,1000),docList(db,"messages",wid,2000)]);

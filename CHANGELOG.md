@@ -1,3 +1,8 @@
+## 0.8.6 - Meta outbound send + email adapter (backend audit)
+
+- Root gap: webhook saved Meta messages but no code sent replies back. Added decryptToken + sendMetaMessage (WhatsApp/Facebook/Instagram), webhook auto AI reply with history + credit deduction, human inbox reply now sends via Meta.
+- Fixed subscribed_fields names, WhatsApp WABA subscribed_apps, long-lived token exchange.
+- Email adapter (Resend) wired to test-email endpoints; needs EMAIL_PROVIDER_API_KEY + EMAIL_FROM secrets + verified domain. Health now shows connections object.
 ## 0.8.5 - Fix stuck on sign-in after correct password
 
 - Login, owner recovery and first-admin creation return the signed-in user in the same response; the page opens the dashboard at once without a second slow auth check.
