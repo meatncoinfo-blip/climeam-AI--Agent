@@ -1,3 +1,8 @@
+## 0.9.3 - Instagram invalid scope fix
+- Meta dialog error: Invalid Scopes instagram_manage_messages. That permission is not added to this app in Meta dashboard yet, so removed from default Facebook Login dialog. Do not use instagram_business_manage_messages (Instagram Login only).
+- Default scopes: pages_show_list,pages_read_engagement,pages_manage_metadata,pages_messaging,instagram_basic,business_management. IG linked to Page still found via instagram_basic.
+- After adding instagram_manage_messages in Meta dashboard (App Review > Permissions and Features / Instagram use case), set Cloudflare META_INSTAGRAM_MANAGE_MESSAGES=1 and reconnect to request it. Until then Meta may refuse IG DM send/read.
+
 ## 0.9.2 - Page selector + Instagram sync
 - Channels page shows Selected Facebook Page, linked Instagram, Sync Instagram and Change Page.
 - Multiple Pages in Meta consent now show a Page selector instead of silently taking the first Page.

@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.9.2-cloudflare-page-selector-instagram-sync";
+const VERSION = "0.9.3-cloudflare-instagram-scope-fix";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -14,14 +14,26 @@ const PLANS = {
 };
 const SERVICE_KEYS = [...new Set(Object.values(PLANS).flatMap(p=>p.services).concat(["website_chat","basic_reports"]))];
 const TRIAL_SERVICES = ["website_chat","booking","orders"];
-// Facebook + Instagram use ONE Meta consent with the full messaging scope set.
-// Instagram was missing pages_manage_metadata/pages_read_engagement/pages_messaging,
-// so its Page webhook subscribe silently failed while Facebook worked.
-const META_PAGE_SCOPES="pages_show_list,pages_read_engagement,pages_manage_metadata,pages_messaging,instagram_basic,instagram_manage_messages,business_management";
-const META_SCOPES = {
-  whatsapp:"whatsapp_business_management,whatsapp_business_messaging,business_management",
-  facebook:META_PAGE_SCOPES,
-  instagram:META_PAGE_SCOPES,
+// Facebook + Instagram use ONE Meta consent (Facebook Login dialog).
+// Live error 2027-01-01: "Invalid Scopes: instagram_manage_messages".
+// That name IS the documented Facebook-Login/Messenger-Platform permission
+// for IG DMs, but Meta rejects it in the dialog until the permission is
+// added to THIS app in the Meta dashboard (App Review > Permissions and
+// Features, or the Instagram use case). Do NOT substitute
+// instagram_business_manage_messages: that is Instagram-Login only
+// (graph.instagram.com) and is also invalid in the Facebook dialog.
+// So the default dialog asks only for scopes this app can use today:
+// Page list/read/metadata/messaging + instagram_basic (finds the IG
+// account linked to the Page) + business_management. After adding
+// instagram_manage_messages in the Meta dashboard, set Cloudflare var
+// META_INSTAGRAM_MANAGE_MESSAGES=1 and reconnect; no code change needed.
+// Until then IG connect/sync works, but Meta may refuse IG DM send/read.
+const META_PAGE_SCOPES="pages_show_list,pages_read_engagement,pages_manage_metadata,pages_messaging,instagram_basic,business_management";
+const metaScopes=(env={})=>{
+  const page=String(env.META_INSTAGRAM_MANAGE_MESSAGES||"")==="1"
+    ? META_PAGE_SCOPES+",instagram_manage_messages" : META_PAGE_SCOPES;
+  return { whatsapp:"whatsapp_business_management,whatsapp_business_messaging,business_management",
+    facebook:page, instagram:page };
 };
 class HttpError extends Error { constructor(status,code,message,fields){ super(message); this.status=status; this.code=code; this.fields=fields; } }
 const err=(s,c,m,f)=>{ throw new HttpError(s,c,m,f); };
@@ -558,7 +570,7 @@ async function handleInner(req,env){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.2. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.3. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -1936,7 +1948,7 @@ async function handleInner(req,env){
       return json({selectedPage:fbRow?{id:fbRow.externalId,name:fbRow.displayName,instagram:igRow?{id:igRow.externalId,username:igRow.displayName}:null}:null,
         pendingPages:pending?(pending.pages||[]).map(pg=>({id:pg.id,name:pg.name,instagram:pg.igId?{id:pg.igId,username:pg.igUsername}:null})):[],
         server:{meta:true,appId:metaAppId(env),oauthReady:metaOauthReady(env),webhookReady:metaWebhookReady(env),
-        webhookUrl:base+"/webhooks/meta",redirectUri:base+"/api/channels/meta/callback",metaScopes:META_SCOPES,
+        webhookUrl:base+"/webhooks/meta",redirectUri:base+"/api/channels/meta/callback",metaScopes:metaScopes(env),instagramMessagingScope:String(env.META_INSTAGRAM_MANAGE_MESSAGES||"")==="1"?"requested":"not_requested_add_permission_in_meta_dashboard",
         privacyUrl:base+"/privacy.html",dataDeletionUrl:base+"/data-deletion.html"},channels});
     }
     if(path==="/api/channels/meta/start"&&method==="POST"){
@@ -1953,7 +1965,7 @@ async function handleInner(req,env){
         uid(),await sha256hex(state),wid,ctx.user.id,channel,new Date(Date.now()+15*60000).toISOString(),nowIso());
       const authUrl="https://www.facebook.com/"+(env.META_GRAPH_VERSION||"v23.0")+"/dialog/oauth?"+new URLSearchParams({
         client_id:metaAppId(env),redirect_uri:base+"/api/channels/meta/callback",state,
-        scope:META_SCOPES[channel],response_type:"code",auth_type:"rerequest"}).toString();
+        scope:metaScopes(env)[channel],response_type:"code",auth_type:"rerequest"}).toString();
       return json({ok:true,authUrl});
     }
     if(path==="/api/channels/meta/callback"&&method==="GET"){
