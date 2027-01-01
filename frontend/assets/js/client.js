@@ -47,7 +47,12 @@
     if (!A.me.workspaceId && name !== 'settings') return A.go('#/app/settings');
     if (!SCREENS[name]) return A.notFound();
     var need = A.__home && A.__home.dashboard && name === 'home' ? Promise.resolve(A.__home.dashboard) : (A.me.workspaceId ? get('/api/client/workspaces/' + A.me.workspaceId + '/dashboard') : Promise.resolve(null)), hash = win.location.hash;
-    need.then(function (d) { if (win.location.hash !== hash) return; view = d; A.me.workspaceZone = d && d.workspace.timezone; var out = SCREENS[name](sub, d); shell(name, title(name), out); }).catch(function (e) { e = A.explain(e); if (e.status === 401) return A.refresh().then(function () { A.go('#/signin'); }); shell(name, title(name), [note('bad', e.message)]); });
+    // Loading shell at once: before this, the previous screen (sign-in/splash)
+    // stayed up until the dashboard API answered, so a slow API looked stuck.
+    try { shell(name, title(name), [heading(title(name)), h('p', { class: 'loading', role: 'status' }, 'Loading dashboard...')]); } catch (e) {}
+    var settled = false;
+    var watchdog = setTimeout(function () { if (settled || win.location.hash !== hash) return; try { shell(name, title(name), [heading(title(name)), note('bad', 'Dashboard is slow or offline.'), h('div', { class: 'row' }, btn('Try again', function () { win.__apiCache = {}; A.__home = null; again(); }), mini('Sign in again', function () { A.clearSession(); A.authReady = true; A.go('#/signin'); }))]); } catch (e) {} }, 7000);
+    need.then(function (d) { settled = true; clearTimeout(watchdog); if (win.location.hash !== hash) return; view = d; A.me.workspaceZone = d && d.workspace.timezone; var out = SCREENS[name](sub, d); shell(name, title(name), out); }).catch(function (e) { settled = true; clearTimeout(watchdog); if (win.location.hash !== hash) return; e = A.explain(e); if (e.status === 401 || e.status === 403) { A.clearSession(); A.authReady = true; return A.go('#/signin'); } try { shell(name, title(name), [heading(title(name)), note('bad', 'Dashboard is slow or offline. ' + e.message), h('div', { class: 'row' }, btn('Try again', function () { win.__apiCache = {}; A.__home = null; again(); }), mini('Sign in again', function () { A.clearSession(); A.authReady = true; A.go('#/signin'); }))]); } catch (e2) { A.go('#/signin'); } });
   });
   function title(n) { var t = 'Settings'; NAV.forEach(function (g) { g[1].forEach(function (x) { if (x[0] === n) t = x[1]; }); }); return t; }
 

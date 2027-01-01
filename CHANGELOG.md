@@ -1,3 +1,9 @@
+## 0.8.3 - Fix dashboard stuck loading after login/reset
+
+- Client route shows loading shell at once; admin/client 7s watchdog shows slow/offline + Try again/Sign in again, never stuck.
+- API timeouts: dashboard/home 6s, GET 8s; removed retry that doubled hang to 24s. Server deadline 9s dashboard / 12s API / 25s AI-webhook returns 503 slow_timeout, X-Climeam-Ms timing header.
+- later() panels: 8s watchdog + Try again.
+
 ## 0.8.2 - Fix blank dashboard splash, custom-domain cache mismatch, session persist
 
 - Root cause 1 (cache/version mismatch): v0.8.1 shipped HTML still pointing at bundle.js?v=0.8.0 while assets are immutable for a year, so browsers that had visited v0.8.0 kept running the old JS against the new API; the custom domain and pages.dev could show different versions. HTML now carries a climeam-version meta, bundle/css/theme URLs are stamped with version + content hash by build-frontend.mjs (which fails if VERSION and api VERSION disagree), HTML/admin shell are no-store, API responses carry X-Climeam-Version, and the frontend reloads once with a fresh URL if API and page versions differ. A 6s watchdog replaces a stuck splash with a reload/sign-in link, and route render errors show a recovery panel instead of a blank splash.

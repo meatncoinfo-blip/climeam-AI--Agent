@@ -2,7 +2,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-const VERSION = "0.8.2-cloudflare-session-cache-fix";
+const VERSION = "0.8.3-cloudflare-dashboard-timeout-fix";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -464,7 +464,7 @@ async function hmacHex(secret,raw){
 const safeEq=(a,b)=>{ a=String(a); b=String(b); if(a.length!==b.length) return false; let d=0; for(let i=0;i<a.length;i++) d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; };
 
 // ---------- main handler ----------
-async function handle(req,env){
+async function handleInner(req,env){
   const url=new URL(req.url);
   let path=url.pathname.replace(/^\/functions\/v1\/climeam-api/,"").replace(/^\/climeam-api/,"")||"/";
   if(path.length>1) path=path.replace(/\/+$/,"");
@@ -2178,6 +2178,24 @@ async function handle(req,env){
     console.error("climeam api error",String(e?.stack||e).slice(0,1000));
     return json({error:"server_error",message:"Something went wrong on the server. Please try again."},500);
   }
+}
+
+// Deadline wrapper: a dashboard/API route must answer, never hang. If the
+// inner handler is still running at the deadline, return a clear 503 the
+// frontend turns into "slow or offline" + Try again (instead of stuck
+// loading). AI/chat/webhook routes get longer. Timing header for diagnosis.
+async function handle(req,env){
+  const url=new URL(req.url), path=url.pathname;
+  const slow=/ai|chat|webhook|test-reply/.test(path);
+  const deadline=slow?25000:/dashboard|client\/home/.test(path)?9000:12000;
+  const t0=Date.now();
+  let timer;
+  const timeout=new Promise(resolve=>{ timer=setTimeout(()=>resolve(new Response(JSON.stringify({error:"slow_timeout",message:"This is taking too long. Please tap Try again.",fields:{}}),{status:503,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Climeam-Version":VERSION,"X-Climeam-Ms":String(Date.now()-t0)}})),deadline); });
+  try{
+    const res=await Promise.race([handleInner(req,env),timeout]);
+    const headers=new Headers(res.headers); headers.set("X-Climeam-Ms",String(Date.now()-t0));
+    return new Response(res.body,{status:res.status,headers});
+  } finally { clearTimeout(timer); }
 }
 
 
