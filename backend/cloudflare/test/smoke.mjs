@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.7.9-cloudflare-pro-all-access" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.1-cloudflare-owner-recovery" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -28,12 +28,43 @@ check("admin login", Boolean(adminLogin.data.sessionToken), JSON.stringify(admin
 const admin = adminLogin.data.sessionToken;
 const me = await call("GET", "/api/auth/me", null, admin);
 check("admin me", me.data.signedIn && me.data.user.isCompanyAdmin, JSON.stringify(me.data).slice(0, 200));
+const staleMe = await call("GET", "/api/auth/me", null, "stale-invalid-token");
+check("stale session signed out + cookie cleared", staleMe.data.signedIn === false && (staleMe.headers.get("set-cookie") || "").includes("Max-Age=0"), JSON.stringify(staleMe.data));
+const freshMe = await call("GET", "/api/auth/me");
+check("fresh no-session signed out", freshMe.data.signedIn === false, JSON.stringify(freshMe.data));
+const staleDash = await call("GET", "/api/admin/dashboard", null, "stale-invalid-token");
+check("stale dashboard 401 fast", staleDash.status === 401, staleDash.status);
 const seed = await call("POST", "/api/admin/seed", {}, admin);
 check("seed workspaces", seed.data.ok, JSON.stringify(seed.data));
 const dash = await call("GET", "/api/admin/dashboard", null, admin);
 check("admin dashboard", Array.isArray(dash.data.customers) && dash.data.customers.length >= 2, JSON.stringify(dash.data.totals));
 const meat = dash.data.customers.find(c => c.workspace.businessName === "Meat & Co.");
 check("Meat & Co. 300 credits", meat && meat.credits.limit === 300 && meat.credits.remaining === 300, JSON.stringify(meat?.credits));
+const premier = dash.data.customers.find(c => c.workspace.businessName === "Premier Pro Demo");
+check("Premier Pro 2000 credits", premier && premier.workspace.planKey === "pro" && premier.credits.limit === 2000, JSON.stringify(premier?.credits));
+check("Premier all service access", premier && premier.services.length >= 36 && premier.services.every(x => x.allowed), JSON.stringify(premier?.services?.filter(x=>!x.allowed)));
+// owner recovery: enabled only when OWNER_RECOVERY_SECRET is set in the server env
+const recStatus = await call("GET", "/api/admin/bootstrap/status");
+check("owner admin exists in status", recStatus.data.adminExists && recStatus.data.ownerExists && recStatus.data.ownerIsAdmin, JSON.stringify(recStatus.data));
+const wrongAdminPw = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Wrong-Admin-Pass-2026!" });
+check("admin wrong password is 401", wrongAdminPw.status === 401, wrongAdminPw.status + " " + JSON.stringify(wrongAdminPw.data));
+if (recStatus.data.recoveryEnabled) {
+  const badCode = await call("POST", "/api/admin/recover", { email: "saad@climeam.com", password: "Recovered-Owner-Pass-2026!", recoveryCode: "wrong-recovery-code-000000000000" });
+  check("recovery wrong code is 403", badCode.status === 403, badCode.status + " " + JSON.stringify(badCode.data));
+  const rec = await call("POST", "/api/admin/recover", { email: "saad@climeam.com", password: "Recovered-Owner-Pass-2026!", recoveryCode: process.env.OWNER_RECOVERY_SECRET });
+  check("owner recovery resets + session", Boolean(rec.data.sessionToken) && rec.data.recoverySecretStillSet === true, JSON.stringify(rec.data).slice(0,200));
+  const recMe = await call("GET", "/api/auth/me", null, rec.data.sessionToken);
+  check("recovery session is admin", recMe.data.signedIn && recMe.data.user.isCompanyAdmin, JSON.stringify(recMe.data).slice(0,200));
+  const recDash = await call("GET", "/api/admin/dashboard", null, rec.data.sessionToken);
+  check("recovery admin dashboard + Premier", Array.isArray(recDash.data.customers) && recDash.data.customers.some(c => c.workspace.businessName === "Premier Pro Demo"), JSON.stringify(recDash.data.totals));
+  const oldPw = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!" });
+  check("old admin password stops working", oldPw.status === 401, String(oldPw.status));
+  const newPw = await call("POST", "/api/auth/login", { email: "saad@climeam.com", password: "Recovered-Owner-Pass-2026!" });
+  check("new admin password login", Boolean(newPw.data.sessionToken), JSON.stringify(newPw.data).slice(0,160));
+} else {
+  const recOff = await call("POST", "/api/admin/recover", { email: "saad@climeam.com", password: "Recovered-Owner-Pass-2026!", recoveryCode: "anything-0000000000000000000000" });
+  check("recovery off without Cloudflare secret", recOff.status === 404 && recOff.data.error === "recovery_disabled", recOff.status + " " + JSON.stringify(recOff.data));
+}
 
 const reg = await call("POST", "/api/auth/register", { name: "Test Owner", businessName: "Test Clinic", industry: "clinic", email: "owner@test.example", password: "Test-Client-Pass-2026!", acceptTerms: true, timezone: "Asia/Dhaka" });
 check("client register (or exists)", Boolean(reg.data.sessionToken) || reg.data.error === "account_exists", JSON.stringify(reg.data));

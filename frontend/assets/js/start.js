@@ -16,8 +16,43 @@
   if (link) history.replaceState(null, '', win.location.pathname); // the one-time token leaves the address bar and the history
   if (/^#\/c\//.test(win.location.hash)) return A.render();
   try { if (win.localStorage.getItem('climeam.session') && /^#\/app(\/|$)/.test(win.location.hash || '#/app/home')) win.__homePromise = A.raw('GET', '/api/client/home').catch(function () { return null; }); } catch (e) {}
+
+  function typing() {
+    var inputs = document.querySelectorAll('#authBox input');
+    for (var i = 0; i < inputs.length; i++) if (inputs[i].value) return true;
+    return false;
+  }
+
+  if (win.ADMIN_PAGE && !link) {
+    // Admin must never sit on a white splash. Show sign-in at once (or the
+    // checking shell for a company page), check the session in the
+    // background with a 4s cap, then move only if a valid admin session
+    // exists. No valid session: sign-in stays. Stale session: cleared.
+    var hash = win.location.hash || '';
+    if (!/^#\/(company|account|app)/.test(hash)) {
+      if (hash !== '#/signin') history.replaceState(null, '', win.location.pathname + '#/signin');
+      A.render();
+    } else {
+      A.render(); // company route shows its checking shell while auth is pending
+    }
+    A.refresh().then(function () {
+      var now = win.location.hash || '';
+      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) {
+        if (/^#\/(signin|login|admin)?$/.test(now) && !typing()) A.go('#/company/overview');
+        else if (/^#\/(company|account|app)/.test(now)) A.render(true);
+      } else if (/^#\/(company|account|app)/.test(now)) {
+        A.go('#/signin');
+      } else if (A.me.signedIn && !typing()) {
+        A.render(true); // signed in but not staff: show the no-access page
+      }
+      // Signed out on #/signin: the form already shown stays as-is.
+    });
+    A.loadSite();
+    return;
+  }
+
   var ready = Promise.all([A.refresh(), A.loadSite()]), shown = false;
-  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|login|admin|app)/ : /^#\/(company|account|signin|login|admin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin'); A.render(); }
-  ready.then(function () { if (!shown) show(); else if (!win.ADMIN_PAGE && !link) A.render(true); });
+  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); A.render(); }
+  ready.then(function () { if (!shown) show(); else if (!link) A.render(true); });
   setTimeout(show, 900); // never leave a fresh visit on Loading while the API wakes up
 })(window);

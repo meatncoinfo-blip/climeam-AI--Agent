@@ -1,7 +1,8 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.7.9-cloudflare-pro-all-access";
+export const VERSION = "0.8.1-cloudflare-owner-recovery";
+const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
@@ -70,6 +71,13 @@ async function ensureSchema(db){
   if(!db) err(503,"database_not_connected","Cloudflare D1 binding DB is not connected yet. Add D1 database climeam-ai-agent with binding name DB in Cloudflare Pages settings.");
   if(schemaReady) return schemaReady;
   schemaReady=(async()=>{
+    // Fast path: schema already built by an earlier isolate. One small read
+    // instead of 14 CREATE TABLE + 13 PRAGMA round trips, which made cold
+    // health/auth take seconds. Full build/heal runs only when missing.
+    try{
+      const v=await db.prepare("SELECT data FROM settings WHERE key='schema_version'").first();
+      if(v&&JSON.parse(v.data||'""')===SCHEMA_VERSION) return;
+    }catch(e){ /* no settings table yet: fall through to full build */ }
     const stmts=[
       `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE COLLATE NOCASE,password_hash TEXT,full_name TEXT,is_company_admin INTEGER DEFAULT 0,password_changed_at TEXT,mfa_secret TEXT,mfa_enabled_at TEXT,temporary_password_until TEXT,disabled_at TEXT,last_login_at TEXT,preferences TEXT DEFAULT '{}',created_at TEXT,updated_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,token_hash TEXT UNIQUE,user_id TEXT,workspace_id TEXT,visit_workspace_id TEXT,visit_until TEXT,mfa_pending INTEGER DEFAULT 0,mfa_verified_at TEXT,ip_address TEXT,user_agent TEXT,expires_at TEXT,created_at TEXT)`,
@@ -112,6 +120,8 @@ async function ensureSchema(db){
       for(const [col,def] of Object.entries(want)) if(!have.has(col)) alters.push(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
     }));
     if(alters.length) await db.batch(alters.map(a=>db.prepare(a)));
+    await db.prepare("INSERT INTO settings(key,data,updated_at) VALUES('schema_version',?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at")
+      .bind(JSON.stringify(SCHEMA_VERSION),nowIso()).run();
   })();
   try{ await schemaReady; }catch(e){ schemaReady=null; throw e; }
 }
@@ -302,6 +312,12 @@ async function attempt(db,kind,mail,ip){
   return id;
 }
 const succeeded=(db,id)=>run(db,"UPDATE attempts SET succeeded=1 WHERE id=?",id);
+const ownerRecoveryEnabled=(env)=>typeof env?.OWNER_RECOVERY_SECRET==="string"&&env.OWNER_RECOVERY_SECRET.length>=32;
+async function secretMatches(given,want){
+  const [a,b]=await Promise.all([sha256hex(String(given||"")),sha256hex(String(want||""))]);
+  let diff=0; for(let i=0;i<a.length;i++) diff|=a.charCodeAt(i)^b.charCodeAt(i);
+  return diff===0;
+}
 
 // ---------- AI reply (Cloudflare Workers AI primary, Gemini + rule fallback) ----------
 const cleanReply=(v)=>String(v||"").replace(/[—–]/g,"-").replace(/\s+\n/g,"\n").trim().slice(0,1200);
@@ -454,6 +470,19 @@ export async function handle(req,env){
   if(method==="OPTIONS") return new Response(null,{status:204,headers:cors()});
   const db=env.DB;
   try{
+    // Health/plans must stay fast on a cold isolate: no schema work.
+    if(path==="/health"||path==="/api/health"){
+      const t0=Date.now(); let database="connected";
+      try{ if(!db) throw new Error("no_db"); await db.prepare("SELECT 1 AS n").first(); }catch(e){ database="not_connected"; }
+      const base0=appBase(env,req);
+      return json({ok:database==="connected",service:"climeam-ai-agent-api",version:VERSION,platform:"cloudflare-workers-d1",
+        metaAppId:metaAppId(env),metaOauthReady:metaOauthReady(env),metaWebhookReady:metaWebhookReady(env),
+        aiProvider:aiProvider(env),aiModel:aiModel(env),aiFallback:env.AI?.run?(env.GEMINI_API_KEY?"gemini_then_rule_based":"rule_based"):env.GEMINI_API_KEY?"rule_based":null,
+        database,dbMs:Date.now()-t0,time:nowIso(),
+        urls:{app:base0,webhook:base0+"/webhooks/meta",metaCallback:base0+"/api/channels/meta/callback",privacy:base0+"/privacy.html",dataDeletion:base0+"/data-deletion.html"}},database==="connected"?200:503);
+    }
+    if(path==="/api/plans"&&method==="GET")
+      return json({plans:Object.values(PLANS)},200,{"Cache-Control":"public, max-age=300"});
     await ensureSchema(db);
     // Meta webhook (before body parse)
     if(path==="/webhooks/meta"&&method==="GET"){
@@ -507,20 +536,10 @@ export async function handle(req,env){
     const ip=req.headers.get("cf-connecting-ip")||null;
     const base=appBase(env,req);
 
-    if(path==="/health"||path==="/api/health"){
-      const t0=Date.now(); await one(db,"SELECT 1 AS n");
-      return json({ok:true,service:"climeam-ai-agent-api",version:VERSION,platform:"cloudflare-workers-d1",
-        metaAppId:metaAppId(env),metaOauthReady:metaOauthReady(env),metaWebhookReady:metaWebhookReady(env),
-        aiProvider:aiProvider(env),aiModel:aiModel(env),aiFallback:env.AI?.run?(env.GEMINI_API_KEY?"gemini_then_rule_based":"rule_based"):env.GEMINI_API_KEY?"rule_based":null,
-        database:"connected",dbMs:Date.now()-t0,time:nowIso(),
-        urls:{app:base,webhook:base+"/webhooks/meta",metaCallback:base+"/api/channels/meta/callback",privacy:base+"/privacy.html",dataDeletion:base+"/data-deletion.html"}});
-    }
     if(path==="/api/site"&&method==="GET"){
       const site=await settingGet(db,"customize_site",null);
       return json({site:site?.value??site??null},200,{"Cache-Control":"public, max-age=60"});
     }
-    if(path==="/api/plans"&&method==="GET")
-      return json({plans:Object.values(PLANS)},200,{"Cache-Control":"public, max-age=300"});
     if(path==="/api/contact"&&method==="POST"){
       if(body.website) return json({ok:true});
       const name=text(body.name,1,120,"name"),mail=emailOf(body.email),msg=text(body.message,1,4000,"message");
@@ -654,8 +673,39 @@ export async function handle(req,env){
       return json({ok:true,sessionToken:token,mfaRequired:mfaPending},200,{"Set-Cookie":cookieHeader(token)});
     }
     if(path==="/api/admin/bootstrap/status"&&method==="GET"){
-      const n=await one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1");
-      return json({ok:true,adminExists:(n?.n||0)>0,setupReady:(n?.n||0)===0,tokenRequired:false,adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
+      const [n,owner]=await Promise.all([
+        one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1"),
+        one(db,"SELECT id,is_company_admin FROM users WHERE email=? COLLATE NOCASE","saad@climeam.com")]);
+      return json({ok:true,adminExists:(n?.n||0)>0,ownerExists:Boolean(owner),ownerIsAdmin:Boolean(owner?.is_company_admin),setupReady:(n?.n||0)===0,tokenRequired:false,recoveryEnabled:ownerRecoveryEnabled(env),adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
+    }
+    if(path==="/api/admin/recover"&&method==="POST"){
+      // Owner password recovery without any token burden on the owner.
+      // This route is OFF unless whoever controls the Cloudflare account
+      // (proof of ownership) temporarily sets OWNER_RECOVERY_SECRET there.
+      // The owner never sees or types that secret: Muse sets it, fills the
+      // recovery form with a generated password saved to the vault, then
+      // deletes the secret and redeploys so recovery closes again.
+      // With no secret set there is no unauthenticated reset at all.
+      if(!ownerRecoveryEnabled(env)) err(404,"recovery_disabled","Owner recovery is not turned on. Ask Muse to reset the admin password for you.");
+      const mail=emailOf(body.email),pw=text(body.password,1,128,"password"),code=text(body.recoveryCode,1,200,"recoveryCode");
+      const name=text(body.name||"Abdullah Al Muttaki Saad",1,100,"name");
+      if(mail!=="saad@climeam.com") err(403,"admin_email_only","Owner recovery is only for saad@climeam.com.",{email:"Use saad@climeam.com."});
+      checkPassword(pw,mail);
+      const attemptId=await attempt(db,"admin_recover",mail,ip);
+      if(!await secretMatches(code,env.OWNER_RECOVERY_SECRET)) err(403,"recovery_code_wrong","That recovery code is not correct.");
+      const existingUser=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
+      const userId=existingUser?.id||uid(), hash=await hashPassword(pw);
+      if(existingUser) await run(db,"UPDATE users SET password_hash=?,full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,temporary_password_until=NULL,disabled_at=NULL,password_changed_at=?,updated_at=? WHERE id=?",hash,name,nowIso(),nowIso(),userId);
+      else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,password_changed_at,preferences,created_at,updated_at) VALUES(?,?,?,?,1,?,?,?,?)",
+        userId,mail,hash,name,nowIso(),JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso());
+      await run(db,"DELETE FROM sessions WHERE user_id=?",userId);
+      await run(db,"UPDATE links SET used_at=? WHERE user_id=? AND kind='password_reset' AND used_at IS NULL",nowIso(),userId);
+      await succeeded(db,attemptId);
+      await audit(db,{user:{id:userId}},"company_admin_recovered");
+      const made=await seedWorkspaces({user:{id:userId}});
+      const mem=await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId);
+      const token=await startSession(db,req,userId,mem?.workspace_id||null);
+      return json({ok:true,userId,adminEmail:mail,sessionToken:token,seeded:made,recoverySecretStillSet:true,next:"Admin password reset and signed in. Delete OWNER_RECOVERY_SECRET in Cloudflare and redeploy to close recovery."},200,{"Set-Cookie":cookieHeader(token)});
     }
     if(path==="/api/admin/bootstrap"&&method==="POST"){
       // No setup token (owner removed it 2026-12-31). Safety instead:
@@ -725,7 +775,7 @@ export async function handle(req,env){
 
     const ctx=await loadCtx(db,req);
     if(path==="/api/auth/me"&&method==="GET"){
-      if(!ctx.user) return json({signedIn:false,mfaPending:false,signupOpen:env.ALLOW_SIGNUP!=="false"});
+      if(!ctx.user) return json({signedIn:false,mfaPending:false,signupOpen:env.ALLOW_SIGNUP!=="false"},200,sessionToken(req)?{"Set-Cookie":cookieHeader("",0)}:{});
       return json({signedIn:true,firstPassword:ctx.firstPassword||null,user:ctx.user,workspaces:ctx.memberships,workspaceId:ctx.workspaceId,role:ctx.role,visit:ctx.visit||null,adminNeedsMfa:false,preferences:ctx.preferences||null});
     }
     if(path==="/api/auth/first-password"&&method==="POST"){
@@ -849,14 +899,36 @@ export async function handle(req,env){
 
     // ---- company admin ----
     async function adminCustomers(){
-      const rows=await all(db,"SELECT * FROM workspaces ORDER BY created_at DESC LIMIT 500");
-      return Promise.all(rows.map(r=>fullView(db,{...r,data:J(r.data,{})})))
+      // Batched: 3 queries total, not 7 per workspace. Same view shape.
+      const [rows,people,docs]=await Promise.all([
+        all(db,"SELECT * FROM workspaces ORDER BY created_at DESC LIMIT 500"),
+        all(db,"SELECT m.workspace_id,u.id,u.full_name AS name,u.email,m.role,u.mfa_enabled_at FROM members m JOIN users u ON u.id=m.user_id"),
+        all(db,"SELECT collection,workspace_id,data FROM docs WHERE collection IN ('billing_invoices','customer_invoices','erp_connections','support','emails') ORDER BY created_at DESC LIMIT 5000"),
+      ]);
+      const byWs={}; for(const d of docs){ const k=d.workspace_id+"|"+d.collection; (byWs[k]=byWs[k]||[]).push(J(d.data,{})); }
+      const ppl={}; for(const x of people){ (ppl[x.workspace_id]=ppl[x.workspace_id]||[]).push(x); }
+      return rows.map(r=>{
+        const w={...r,data:J(r.data,{})}, mine=(c,n)=>(byWs[w.id+"|"+c]||[]).slice(0,n);
+        const binv=mine("billing_invoices",100),cinv=mine("customer_invoices",200),erp=mine("erp_connections",20),
+          support=mine("support",50),emails=mine("emails",50),folks=ppl[w.id]||[];
+        const open=binv.filter(i=>i.status==="open");
+        return workspaceView(w,folks.length,{
+          openInvoices:open.length,openAmount:open.reduce((n,i)=>n+Number(i.total||0),0),
+          overdueInvoices:open.filter(i=>i.dueDate&&new Date(i.dueDate)<new Date()).length,
+          ownInvoices:cinv.length,ownDue:cinv.filter(i=>["draft","sent","partially_paid"].includes(i.status)).reduce((n,i)=>n+Number(i.total||0)-Number(i.paidAmount||0),0),
+          erp:erp.map(e=>({system:e.system,status:e.status,lastSyncAt:e.lastSyncAt||null,error:e.lastError||null})),
+          tickets:support.filter(s=>s.status==="open").length,
+          support:support.map(s=>({id:s.id,subject:s.subject,body:s.body,at:s.createdAt,status:s.status})),
+          emails:emails.map(e=>({at:e.createdAt,kind:e.kind,to:e.to,status:e.status})),
+          invoices:binv,invoicesAll:binv,
+          people:folks.map(x=>({id:x.id,name:x.name,email:x.email,role:x.role,mfaEnabled:Boolean(x.mfa_enabled_at)})),
+        });
+      });
     }
     if((path==="/api/admin/dashboard"||path==="/api/admin/customers")&&method==="GET"){
       requireAdmin(ctx);
-      const customers=await adminCustomers();
-      const enquiries=await docList(db,"enquiries","",200);
-      const auditRows=await all(db,"SELECT a.action,a.detail,a.created_at AS at,u.full_name AS actor,w.business_name AS business FROM audit a LEFT JOIN users u ON u.id=a.actor_user_id LEFT JOIN workspaces w ON w.id=a.workspace_id ORDER BY a.created_at DESC LIMIT 50");
+      const [customers,enquiries,auditRows]=await Promise.all([adminCustomers(),docList(db,"enquiries","",200),
+        all(db,"SELECT a.action,a.detail,a.created_at AS at,u.full_name AS actor,w.business_name AS business FROM audit a LEFT JOIN users u ON u.id=a.actor_user_id LEFT JOIN workspaces w ON w.id=a.workspace_id ORDER BY a.created_at DESC LIMIT 50")]);
       const totals={customers:customers.length,
         mrrUsd:customers.reduce((n,c)=>n+(c.money?.revenue||0),0),
         cost:Math.round(customers.reduce((n,c)=>n+(c.money?.cost||0),0)*100)/100,

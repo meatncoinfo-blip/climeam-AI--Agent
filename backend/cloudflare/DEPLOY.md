@@ -1,4 +1,4 @@
-# Climeam v0.7.9 Cloudflare deploy guide (parent browser steps)
+# Climeam v0.8.1 Cloudflare deploy guide (parent browser steps)
 
 Architecture: Cloudflare Pages frontend + _worker.js advanced-mode API (Workers runtime).
 IMPORTANT: dashboard ZIP upload does NOT compile a functions/ directory (uploaded
@@ -39,9 +39,9 @@ Settings -> Variables and Secrets (Production):
 
 ## 3. Upload frontend ZIP
 Pages -> climeam-ai-agent -> Create deployment / Upload assets ->
-climeam-ai-agent-cloudflare-pages-0.7.9.zip (root _worker.js + _routes.json, no functions/)
+climeam-ai-agent-cloudflare-pages-0.8.1.zip (root _worker.js + _routes.json, no functions/)
 Verify: https://climeamai.meatnco.com/api/health
-Expect: JSON (not HTML), ok true, version 0.7.9-cloudflare-pro-all-access, database connected,
+Expect: JSON (not HTML), ok true, version 0.8.1-cloudflare-owner-recovery, database connected,
 metaOauthReady true, metaWebhookReady true, aiProvider cloudflare,
 aiModel @cf/meta/llama-3.1-8b-instruct-fp8-fast. If aiProvider is rule_based,
 the AI binding is missing: add Workers AI binding named AI, then redeploy.
@@ -70,6 +70,32 @@ saad@climeam.com + a new password they choose (12+ chars). No setup token.
 Bootstrap only works while no company admin exists; after that it returns
 409 and there is no unauthenticated reset.
 
+## 4b. Owner admin password reset (v0.8.1, Muse does this, owner does nothing)
+Admin saad@climeam.com already exists live; bootstrap is closed. To give the
+owner a working generated password saved in the vault, with no password or
+secret ever in chat:
+1. Upload the 0.8.1 ZIP to Pages Production. Verify /api/health version
+   0.8.1-cloudflare-owner-recovery and /api/admin/bootstrap/status shows
+   adminExists true, ownerIsAdmin true, recoveryEnabled false.
+2. In Cloudflare Pages climeam-ai-agent Settings -> Variables and Secrets
+   (Production), add Secret OWNER_RECOVERY_SECRET with a new random value of
+   32+ characters generated in the browser. Never report the value.
+3. Redeploy the same 0.8.1 ZIP (secret needs a new deployment to take
+   effect). Verify bootstrap status recoveryEnabled true.
+4. Open https://climeamai.meatnco.com/admin - the Owner password reset form
+   shows. Fill email saad@climeam.com, the recovery code from step 2, and a
+   new generated admin password (12+ chars, must not contain "saad") using
+   the browser/vault secure fill so the password is saved for
+   climeamai.meatnco.com. Submit: it must open the company dashboard.
+5. Verify dashboard customers include Meat & Co. and Premier Pro Demo,
+   reload and confirm the session persists, sign out, sign in again with the
+   vault-saved password, and confirm a wrong password is rejected.
+6. Delete OWNER_RECOVERY_SECRET in Cloudflare and redeploy the same ZIP.
+   Verify recoveryEnabled false again. Recovery is now closed.
+7. Client vault test: register a clearly labelled test client on the site
+   with a generated password saved to the vault, verify the client dashboard
+   opens, sign out and back in with the vault fill. Never report passwords.
+
 ## 5. Seed + test
 Sign in as admin, then POST /api/admin/seed (creates Meat & Co. trial
 300 credits + Pilot Test Clinic if missing).
@@ -93,4 +119,4 @@ Keep the old Supabase redirect/webhook entries until Meta test passes, then remo
 ## 7. After live test
 - ADMIN_SETUP_TOKEN is not used; delete it if still present.
 - Supabase project can stay paused/off later; do not delete without user approval.
-- GitHub release v0.7.9 must match the deployed ZIP.
+- GitHub release v0.8.1 must match the deployed ZIP.

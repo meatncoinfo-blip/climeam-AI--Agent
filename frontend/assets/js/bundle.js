@@ -597,16 +597,16 @@
   function raw(method, path, body) {
     // The one-file demo (scripts/build-demo.js) has no server behind it, so it does not try to call one.
     if (win.CLIMEAM_OFFLINE) return path === '/api/auth/me' ? Promise.resolve({ offline: true }) : Promise.reject({ status: 0, message: 'This demo file has no server, so nothing was sent.', fields: {} });
-    var base=''; var cacheKey=method+' '+path; var cacheable=method==='GET'&&/^\/api\/(plans|site|pending|setup|channels|billing|reports|client\/workspaces\/[\w-]+\/dashboard|inbox\/conversations|crm\/contacts|bookings|orders|invoices|team|erp|automations|campaigns|templates|flows|quick-replies|support|audit)(\?|$)/.test(path);
+    var base=''; var cacheKey=method+' '+path; var cacheable=method==='GET'&&/^\/api\/(plans|site|pending|setup|channels|billing|reports|admin\/dashboard|client\/workspaces\/[\w-]+\/dashboard|inbox\/conversations|crm\/contacts|bookings|orders|invoices|team|erp|automations|campaigns|templates|flows|quick-replies|support|audit)(\?|$)/.test(path); var timeout=/^\/api\/(auth\/me|admin\/bootstrap\/status|site|health)(\?|$)/.test(path)?4000:path==='/api/admin/dashboard'?8000:12000;
     win.__apiCache=win.__apiCache||{}; win.__apiFlight=win.__apiFlight||{};
     if(cacheable&&win.__apiCache[cacheKey]&&Date.now()-win.__apiCache[cacheKey].at<20000)return Promise.resolve(win.__apiCache[cacheKey].data);
-    if(cacheable&&win.__apiFlight[cacheKey])return win.__apiFlight[cacheKey]; var ctl=window.AbortController?new AbortController():null; var timer=ctl?setTimeout(function(){ctl.abort();},12000):null; var tok=''; try{tok=win.localStorage.getItem('climeam.session')||'';}catch(e){} var hd=body?{'Content-Type':'application/json'}:{}; if(tok)hd.Authorization='Bearer '+tok; var flight=fetch(base+path, { method: method, credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined, signal: ctl?ctl.signal:undefined })
+    if(cacheable&&win.__apiFlight[cacheKey])return win.__apiFlight[cacheKey]; var ctl=window.AbortController?new AbortController():null; var timer=ctl?setTimeout(function(){ctl.abort();},timeout):null; var tok=''; try{tok=win.localStorage.getItem('climeam.session')||'';}catch(e){} var hd=body?{'Content-Type':'application/json'}:{}; if(tok)hd.Authorization='Bearer '+tok; var flight=fetch(base+path, { method: method, credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined, signal: ctl?ctl.signal:undefined })
       .catch(function () { throw { status: 0, message: 'No connection. Please check your internet and try again.' }; })
-      .then(function (r) { if(timer)clearTimeout(timer); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok) throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} win.__homePromise=null; win.__apiCache={};} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){try{win.localStorage.removeItem('climeam.session');}catch(e){} win.__homePromise=null;} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
+      .then(function (r) { if(timer)clearTimeout(timer); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){try{win.localStorage.removeItem('climeam.session');}catch(e){} win.__homePromise=null; win.__apiCache={};} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} win.__homePromise=null; win.__apiCache={};} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){try{win.localStorage.removeItem('climeam.session');}catch(e){} win.__homePromise=null;} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
     if(cacheable){win.__apiFlight[cacheKey]=flight; flight.then(function(){delete win.__apiFlight[cacheKey];},function(){delete win.__apiFlight[cacheKey];});}
     return flight;
   }
-  var rawRetry = raw; raw = function (method, path, body) { return rawRetry(method, path, body).catch(function (e) { if (method === 'GET' && e && e.status === 0) return rawRetry(method, path, body); throw e; }); };
+  var rawRetry = raw; raw = function (method, path, body) { return rawRetry(method, path, body).catch(function (e) { if (method === 'GET' && e && e.status === 0 && !/^\/api\/(auth\/me|admin\/|site|health)/.test(path)) return rawRetry(method, path, body); throw e; }); };
   // In the demo the same screens talk to a sample workspace that lives in this browser tab only.
   function api(method, path, body) { return A.demo ? win.DemoApi(method, path, body) : raw(method, path, body); }
   function get(path) { return api('GET', path); }
@@ -712,6 +712,7 @@
   win.addEventListener('hashchange', function () { render(); });
   win.addEventListener('error', function () { toast('Something went wrong. Please try again.'); });
 
+  A.clearSession = function () { try { win.localStorage.removeItem('climeam.session'); } catch (e) {} win.__homePromise = null; win.__apiCache = {}; win.__apiFlight = {}; A.me = { signedIn: false }; };
   Object.assign(A, { h: h, own: own, icon: icon, raw: raw, api: api, get: get, field: field, form: form, clean: clean, bad: bad, btn: btn, mini: mini, card: card, empty: empty, note: note, later: later, badge: badge, table: table, facts: facts, stats: stats, meter: meter, toggle: toggle, tabs: tabs, toast: toast, copy: copy, copyBox: copyBox, sheet: sheet, closeSheets: closeSheets, ask: ask, when: when, day: day, ago: ago, usd: usd, money: money, route: route, go: go, render: render, show: show, explain: explain });
 })(window);
 
@@ -1180,9 +1181,13 @@
   A.can = function (roles) { return roles.indexOf(A.me.role) > -1; };
 
   // ---------- Who is signed in ----------
+  A.authReady = false;
   A.refresh = function () {
     var first = win.__homePromise ? win.__homePromise.then(function (h) { if (h && h.me && h.me.signedIn) { A.__home = h; return h.me; } return A.raw('GET', '/api/auth/me'); }).catch(function () { return A.raw('GET', '/api/auth/me'); }) : A.raw('GET', '/api/auth/me');
-    return first.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; }).catch(function () { A.me = { signedIn: false }; A.online = false; }).then(function () {
+    // Never hang the first screen on auth: 4s max, then treat as signed out
+    // and clear any stale local session so sign-in always shows.
+    var timed = Promise.race([first, new Promise(function (_, rej) { setTimeout(function () { rej({ status: 0, message: 'auth_timeout' }); }, 4000); })]);
+    return timed.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; if (!d.signedIn) A.clearSession(); }).catch(function () { A.clearSession(); A.online = false; }).then(function () { A.authReady = true;
       if (A.me.signedIn && A.me.preferences) { var p = A.me.preferences; win.ClimeamTheme.set({ palette: p.palette, mode: p.colorMode }); if (I.get() !== p.language) return I.set(p.language); }
     });
   };
@@ -1202,7 +1207,7 @@
     var me = A.me, staff = win.ADMIN_PAGE;
     /* sign-in fields always show (live fix) */
     if (staff && me.signedIn && !me.user.isCompanyAdmin) return authPage('No access', [h('h1', {}, 'No staff access'), h('p', {}, own(me.user.email)), A.note('warn', 'This page is only for the Climeam team.'), btn('Sign out', A.signOut, 'quiet')]);
-    if (me.signedIn) return A.go(staff ? '#/company/overview' : '#/app/home');
+    if (me.signedIn && A.authReady) return A.go(staff ? '#/company/overview' : '#/app/home');
     // Signed in with the temporary password from the email. The server opens nothing until an own password is saved.
     if (me.firstPassword) return authPage('Choose your password', [h('h1', {}, 'Choose your own password'), h('p', {}, own(me.firstPassword.email)), h('p', {}, 'The temporary password stops working after this step.'),
       form([field('New password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Save and open my dashboard', function (d) { return A.raw('POST', '/api/auth/first-password', d).then(enter); }),
@@ -1219,11 +1224,16 @@
     }
     authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
       form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(); }); }),
-      h('p', { class: 'small' }, 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
+      h('p', { class: 'small' }, staff ? 'Forgot your password? Ask Muse to reset it for you. No setup token needed from you.' : 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
       staff && h('div', { id: 'adminBootstrap' }, h('p', { class: 'small' }, 'Checking first-time admin setup...'))]);
     if (staff) A.raw('GET', '/api/admin/bootstrap/status').then(function (st) {
       var box = doc.getElementById('adminBootstrap'); if (!box) return;
-      if (st.adminExists) { box.replaceChildren(); return; }
+      if (st.recoveryEnabled) {
+        box.replaceChildren(h('hr', {}), h('h2', {}, 'Owner password reset'), h('p', { class: 'small' }, 'Recovery is turned on for saad@climeam.com. Save the new password in your password vault, then recovery is turned off again.'),
+          form([field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Recovery code', 'recoveryCode', { type: 'password', autocomplete: 'off' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Reset password and open dashboard', function (d) { return A.raw('POST', '/api/admin/recover', d).then(enter); }));
+        return;
+      }
+      if (st.adminExists) { box.replaceChildren(h('p', { class: 'small' }, 'Admin account ready for saad@climeam.com. Sign in above with the password saved in your vault.')); return; }
       box.replaceChildren(h('hr', {}), h('h2', {}, 'First time? Create company admin'), h('p', { class: 'small' }, 'No setup token needed. Only saad@climeam.com can become the first admin, and this form closes forever once an admin exists. It creates the admin, signs in and seeds Meat & Co. + Pilot Test Clinic.'),
         form([field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Your name', 'name', { value: 'Abdullah Al Muttaki Saad', autocomplete: 'name' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Create admin and open dashboard', function (d) { return A.raw('POST', '/api/admin/bootstrap', d).then(enter); }));
     }).catch(function () { var box = doc.getElementById('adminBootstrap'); if (box) box.replaceChildren(); });
@@ -1994,10 +2004,10 @@
     if (!SCREENS[name]) return A.notFound();
     var t = (NAV.filter(function (x) { return x[0] === name; })[0] || [0, 'Customer'])[1], hash = win.location.hash;
     shell(name === 'customer' ? 'customers' : name, t, [heading(t), h('p', { class: 'loading', role: 'status' }, 'Loading dashboard...')]);
-    get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); }).catch(function (e) { e = A.explain(e); if (e.status === 401) return A.refresh().then(function () { A.go('#/signin'); }); shell(name, t, [heading(t), note('bad', e.message)]); });
+    get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); }).catch(function (e) { if (win.location.hash !== hash) return; e = A.explain(e); if (e.status === 401 || e.status === 403) { A.clearSession(); A.authReady = true; return A.go('#/signin'); } shell(name, t, [heading(t), note('bad', 'Dashboard is slow or offline. ' + e.message), h('div', { class: 'row' }, btn('Try again', function () { win.__apiCache = {}; again(); }), mini('Sign in again', function () { A.clearSession(); A.authReady = true; A.go('#/signin'); }))]); });
   }
   A.route(/^\/company(?:\/([\w-]+))?(?:\/([\w-]+))?$/, function (name, sub) {
-    if (!win.ADMIN_PAGE) return A.notFound(); if (!A.me.signedIn) return A.go('#/signin');
+    if (!win.ADMIN_PAGE) return A.notFound(); if (!A.authReady && !A.me.signedIn) return shell('overview', 'Overview', [heading('Overview'), h('p', { class: 'loading', role: 'status' }, 'Checking sign-in...'), mini('Go to sign in', '#/signin')]); if (!A.me.signedIn) return A.go('#/signin');
     if (!A.me.user.isCompanyAdmin) return A.sitePage('', 'Not allowed', [A.section('page-top', [note('warn', 'This account has no access to this page.'), mini('Sign out', A.signOut)])]);
     if (A.me.adminNeedsMfa) return A.sitePage('', 'Two-step sign-in', [A.section('page-top', [h('h1', {}, 'Turn on two-step sign-in first'), h('p', { class: 'lead' }, 'Staff can open customer data only after this step.'), A.panel('security')])]);
     open(name, sub);
@@ -2123,8 +2133,43 @@
   if (link) history.replaceState(null, '', win.location.pathname); // the one-time token leaves the address bar and the history
   if (/^#\/c\//.test(win.location.hash)) return A.render();
   try { if (win.localStorage.getItem('climeam.session') && /^#\/app(\/|$)/.test(win.location.hash || '#/app/home')) win.__homePromise = A.raw('GET', '/api/client/home').catch(function () { return null; }); } catch (e) {}
+
+  function typing() {
+    var inputs = document.querySelectorAll('#authBox input');
+    for (var i = 0; i < inputs.length; i++) if (inputs[i].value) return true;
+    return false;
+  }
+
+  if (win.ADMIN_PAGE && !link) {
+    // Admin must never sit on a white splash. Show sign-in at once (or the
+    // checking shell for a company page), check the session in the
+    // background with a 4s cap, then move only if a valid admin session
+    // exists. No valid session: sign-in stays. Stale session: cleared.
+    var hash = win.location.hash || '';
+    if (!/^#\/(company|account|app)/.test(hash)) {
+      if (hash !== '#/signin') history.replaceState(null, '', win.location.pathname + '#/signin');
+      A.render();
+    } else {
+      A.render(); // company route shows its checking shell while auth is pending
+    }
+    A.refresh().then(function () {
+      var now = win.location.hash || '';
+      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) {
+        if (/^#\/(signin|login|admin)?$/.test(now) && !typing()) A.go('#/company/overview');
+        else if (/^#\/(company|account|app)/.test(now)) A.render(true);
+      } else if (/^#\/(company|account|app)/.test(now)) {
+        A.go('#/signin');
+      } else if (A.me.signedIn && !typing()) {
+        A.render(true); // signed in but not staff: show the no-access page
+      }
+      // Signed out on #/signin: the form already shown stays as-is.
+    });
+    A.loadSite();
+    return;
+  }
+
   var ready = Promise.all([A.refresh(), A.loadSite()]), shown = false;
-  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); if (win.ADMIN_PAGE && !(A.me.visit ? /^#\/(company|account|signin|login|admin|app)/ : /^#\/(company|account|signin|login|admin)/).test(win.location.hash)) return win.location.replace(A.me.signedIn ? '#/company/overview' : '#/signin'); A.render(); }
-  ready.then(function () { if (!shown) show(); else if (!win.ADMIN_PAGE && !link) A.render(true); });
+  function show() { if (shown) return; shown = true; if (link) return A.useLink(link[1]); A.render(); }
+  ready.then(function () { if (!shown) show(); else if (!link) A.render(true); });
   setTimeout(show, 900); // never leave a fresh visit on Loading while the API wakes up
 })(window);

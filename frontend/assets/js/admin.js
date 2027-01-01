@@ -33,10 +33,10 @@
     if (!SCREENS[name]) return A.notFound();
     var t = (NAV.filter(function (x) { return x[0] === name; })[0] || [0, 'Customer'])[1], hash = win.location.hash;
     shell(name === 'customer' ? 'customers' : name, t, [heading(t), h('p', { class: 'loading', role: 'status' }, 'Loading dashboard...')]);
-    get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); }).catch(function (e) { e = A.explain(e); if (e.status === 401) return A.refresh().then(function () { A.go('#/signin'); }); shell(name, t, [heading(t), note('bad', e.message)]); });
+    get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); }).catch(function (e) { if (win.location.hash !== hash) return; e = A.explain(e); if (e.status === 401 || e.status === 403) { A.clearSession(); A.authReady = true; return A.go('#/signin'); } shell(name, t, [heading(t), note('bad', 'Dashboard is slow or offline. ' + e.message), h('div', { class: 'row' }, btn('Try again', function () { win.__apiCache = {}; again(); }), mini('Sign in again', function () { A.clearSession(); A.authReady = true; A.go('#/signin'); }))]); });
   }
   A.route(/^\/company(?:\/([\w-]+))?(?:\/([\w-]+))?$/, function (name, sub) {
-    if (!win.ADMIN_PAGE) return A.notFound(); if (!A.me.signedIn) return A.go('#/signin');
+    if (!win.ADMIN_PAGE) return A.notFound(); if (!A.authReady && !A.me.signedIn) return shell('overview', 'Overview', [heading('Overview'), h('p', { class: 'loading', role: 'status' }, 'Checking sign-in...'), mini('Go to sign in', '#/signin')]); if (!A.me.signedIn) return A.go('#/signin');
     if (!A.me.user.isCompanyAdmin) return A.sitePage('', 'Not allowed', [A.section('page-top', [note('warn', 'This account has no access to this page.'), mini('Sign out', A.signOut)])]);
     if (A.me.adminNeedsMfa) return A.sitePage('', 'Two-step sign-in', [A.section('page-top', [h('h1', {}, 'Turn on two-step sign-in first'), h('p', { class: 'lead' }, 'Staff can open customer data only after this step.'), A.panel('security')])]);
     open(name, sub);

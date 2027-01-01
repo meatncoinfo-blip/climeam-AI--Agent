@@ -1,3 +1,19 @@
+## 0.8.1 - Owner admin password recovery, no token burden on owner
+
+- Live check 2027-01-01: admin saad@climeam.com exists (bootstrap status adminExists true), wrong password correctly returns 401, but owner could not sign in with the password they had. Email sending is still not connected, so an emailed reset link cannot work yet.
+- New POST /api/admin/recover, OFF by default. It only works while OWNER_RECOVERY_SECRET (32+ chars) is set in Cloudflare by whoever controls the Cloudflare account, which is the proof of ownership. The owner never sees, creates or types that secret: Muse sets it, fills the recovery form on /admin with a generated password saved to the vault/browser, then deletes the secret and redeploys so recovery closes again. With no secret set, recovery returns 404 recovery_disabled and there is no unauthenticated reset.
+- Recovery is owner-email only (saad@climeam.com), rate limited, constant-time secret check, clears MFA/temporary/disabled state and all old sessions/reset links, reseeds Meat & Co. + Premier Pro Demo + Pilot Test Clinic, and returns a live admin session. Bootstrap status now also reports ownerExists, ownerIsAdmin and recoveryEnabled.
+- Staff sign-in shows the owner reset form only while recovery is on; otherwise it says the admin account is ready and to ask Muse to reset, no setup token needed from the owner.
+- Tests: local D1/SQLite mock + mock Workers AI, recovery on 60 passed 0 failed (admin wrong password 401, recovery wrong code 403, reset, old password fails, new password login, admin dashboard with Premier, client register/login/dashboard, wrong client password 401, Premier Pro 2,000 credits and all service access allowed). Recovery off 55 passed 0 failed (recovery 404).
+- Client test account in smoke test is local-only test data (owner@test.example); no live client password was created or shared. Live client vault test still needs the parent browser step.
+
+## 0.8.0 - Fix admin hang / white splash, faster health and dashboard
+
+- /admin and /admin#/signin show the staff sign-in form immediately; the session check runs in the background with a 4 second cap and only a valid admin session moves to the overview. No valid session: sign-in stays. A company page shows a checking shell with a sign-in link, never a blank splash.
+- Stale sessions are cleared: auth timeout/error or signed-out clears the local token and caches; the server clears the stale cookie on /api/auth/me; dashboard 401/403 goes straight to sign-in, other dashboard errors show Try again / Sign in again instead of loading forever.
+- Speed: health and plans skip schema work; schema setup is one small version read on cold isolates instead of 14 CREATE + 13 PRAGMA round trips; admin dashboard customers load in 3 batched queries (was 7 per workspace) in parallel with enquiries/audit; auth/site/bootstrap requests time out at 4s with no retry, dashboard at 8s, and the dashboard response is cached 20s in the tab.
+- Includes v0.7.9 Premier Pro all-access, v0.7.8 dashboards and v0.7.7 token-free first admin.
+
 ## 0.7.9 - Premier Pro all-access test client
 
 - Seed creates/checks Premier Pro Demo: Pro plan, active, 2,000 credits, every service override enabled, website chat on. Admin can open it with staff visit. No known-password login is created.

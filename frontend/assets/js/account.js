@@ -6,9 +6,13 @@
   A.can = function (roles) { return roles.indexOf(A.me.role) > -1; };
 
   // ---------- Who is signed in ----------
+  A.authReady = false;
   A.refresh = function () {
     var first = win.__homePromise ? win.__homePromise.then(function (h) { if (h && h.me && h.me.signedIn) { A.__home = h; return h.me; } return A.raw('GET', '/api/auth/me'); }).catch(function () { return A.raw('GET', '/api/auth/me'); }) : A.raw('GET', '/api/auth/me');
-    return first.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; }).catch(function () { A.me = { signedIn: false }; A.online = false; }).then(function () {
+    // Never hang the first screen on auth: 4s max, then treat as signed out
+    // and clear any stale local session so sign-in always shows.
+    var timed = Promise.race([first, new Promise(function (_, rej) { setTimeout(function () { rej({ status: 0, message: 'auth_timeout' }); }, 4000); })]);
+    return timed.then(function (d) { if (typeof d.signedIn !== 'boolean') throw 0; A.me = d; A.online = true; if (!d.signedIn) A.clearSession(); }).catch(function () { A.clearSession(); A.online = false; }).then(function () { A.authReady = true;
       if (A.me.signedIn && A.me.preferences) { var p = A.me.preferences; win.ClimeamTheme.set({ palette: p.palette, mode: p.colorMode }); if (I.get() !== p.language) return I.set(p.language); }
     });
   };
@@ -28,7 +32,7 @@
     var me = A.me, staff = win.ADMIN_PAGE;
     /* sign-in fields always show (live fix) */
     if (staff && me.signedIn && !me.user.isCompanyAdmin) return authPage('No access', [h('h1', {}, 'No staff access'), h('p', {}, own(me.user.email)), A.note('warn', 'This page is only for the Climeam team.'), btn('Sign out', A.signOut, 'quiet')]);
-    if (me.signedIn) return A.go(staff ? '#/company/overview' : '#/app/home');
+    if (me.signedIn && A.authReady) return A.go(staff ? '#/company/overview' : '#/app/home');
     // Signed in with the temporary password from the email. The server opens nothing until an own password is saved.
     if (me.firstPassword) return authPage('Choose your password', [h('h1', {}, 'Choose your own password'), h('p', {}, own(me.firstPassword.email)), h('p', {}, 'The temporary password stops working after this step.'),
       form([field('New password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Save and open my dashboard', function (d) { return A.raw('POST', '/api/auth/first-password', d).then(enter); }),
@@ -45,11 +49,16 @@
     }
     authPage('Sign in', [h('h1', {}, staff ? 'Climeam staff sign-in' : 'Sign in to Climeam'),
       form([field('Email', 'email', { type: 'email', autocomplete: 'username' }), field('Password', 'password', { type: 'password', autocomplete: 'current-password' })], 'Sign in', function (d) { return A.raw('POST', '/api/auth/login', d).then(function (r) { if (r.mfaRequired) { mode = 'code'; signIn(); return; } if (r.passwordRequired) return A.refresh().then(A.render); return enter(); }); }),
-      h('p', { class: 'small' }, 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
+      h('p', { class: 'small' }, staff ? 'Forgot your password? Ask Muse to reset it for you. No setup token needed from you.' : 'Forgot your password? Ask Climeam support for a one-time reset link.'), !staff && me.signupOpen !== false && h('p', {}, 'New here? ', h('a', { href: '#/demo' }, 'Try Demo'), ' ', h('a', { href: '#/signup' }, 'Create account')),
       staff && h('div', { id: 'adminBootstrap' }, h('p', { class: 'small' }, 'Checking first-time admin setup...'))]);
     if (staff) A.raw('GET', '/api/admin/bootstrap/status').then(function (st) {
       var box = doc.getElementById('adminBootstrap'); if (!box) return;
-      if (st.adminExists) { box.replaceChildren(); return; }
+      if (st.recoveryEnabled) {
+        box.replaceChildren(h('hr', {}), h('h2', {}, 'Owner password reset'), h('p', { class: 'small' }, 'Recovery is turned on for saad@climeam.com. Save the new password in your password vault, then recovery is turned off again.'),
+          form([field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Recovery code', 'recoveryCode', { type: 'password', autocomplete: 'off' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Reset password and open dashboard', function (d) { return A.raw('POST', '/api/admin/recover', d).then(enter); }));
+        return;
+      }
+      if (st.adminExists) { box.replaceChildren(h('p', { class: 'small' }, 'Admin account ready for saad@climeam.com. Sign in above with the password saved in your vault.')); return; }
       box.replaceChildren(h('hr', {}), h('h2', {}, 'First time? Create company admin'), h('p', { class: 'small' }, 'No setup token needed. Only saad@climeam.com can become the first admin, and this form closes forever once an admin exists. It creates the admin, signs in and seeds Meat & Co. + Pilot Test Clinic.'),
         form([field('Admin email', 'email', { type: 'email', value: 'saad@climeam.com', autocomplete: 'username' }), field('Your name', 'name', { value: 'Abdullah Al Muttaki Saad', autocomplete: 'name' }), field('New admin password', 'password', { type: 'password', autocomplete: 'new-password', hint: PASSWORD_HINT })], 'Create admin and open dashboard', function (d) { return A.raw('POST', '/api/admin/bootstrap', d).then(enter); }));
     }).catch(function () { var box = doc.getElementById('adminBootstrap'); if (box) box.replaceChildren(); });
