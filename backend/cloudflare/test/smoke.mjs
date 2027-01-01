@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.7-cloudflare-ecommerce-connect" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.8-cloudflare-telegram-tiktok-x" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -49,7 +49,7 @@ const meat = dash.data.customers.find(c => c.workspace.businessName === "Meat & 
 check("Meat & Co. 300 credits", meat && meat.credits.limit === 300 && meat.credits.remaining === 300, JSON.stringify(meat?.credits));
 const premier = dash.data.customers.find(c => c.workspace.businessName === "Premier Pro Demo");
 check("Premier Pro 2000 credits", premier && premier.workspace.planKey === "pro" && premier.credits.limit === 2000, JSON.stringify(premier?.credits));
-check("Premier all service access", premier && premier.services.length >= 36 && premier.services.every(x => x.allowed), JSON.stringify(premier?.services?.filter(x=>!x.allowed)));
+check("Premier all service access", premier && premier.services.length >= 39 && premier.services.every(x => x.allowed), JSON.stringify(premier?.services?.filter(x=>!x.allowed)));
 // v0.9.0 full admin manage per client (server page + form save)
 const managePage = await call("GET", "/admin/customer/" + meat.workspace.id);
 check("admin manage page services+permissions", managePage.status===200 && String(managePage.data).includes("Services this client gets") && String(managePage.data).includes("Work permissions") && String(managePage.data).includes("Save all changes") && String(managePage.data).includes('name="service_whatsapp"'), String(managePage.data).slice(0,200));
@@ -116,7 +116,7 @@ for (const [name, path] of [["client dashboard", `/api/client/workspaces/${wid}/
   check(name, r.status === 200, r.status + " " + JSON.stringify(r.data).slice(0, 160));
 }
 const channels = await call("GET", "/api/channels", null, client);
-check("channels meta urls", channels.data.server.webhookUrl.endsWith("/webhooks/meta") && channels.data.channels.length === 4, JSON.stringify(channels.data.server));
+check("channels meta urls", channels.data.server.webhookUrl.endsWith("/webhooks/meta") && channels.data.channels.length === 7, JSON.stringify(channels.data.server));
 check("page selector fields", channels.data.selectedPage===null && Array.isArray(channels.data.pendingPages), JSON.stringify(channels.data.selectedPage));
 const syncIg = await call("POST", "/api/channels/meta/sync-instagram", {}, client);
 check("sync instagram needs facebook first", syncIg.status===409 && syncIg.data.error==="facebook_not_connected", syncIg.status+" "+JSON.stringify(syncIg.data));
@@ -215,6 +215,48 @@ check("order flow bangla price", ofBn.data.reply.language === "bangla" && ofBn.d
   const whBad = await fetch(BASE + "/webhooks/ecommerce/" + putS.data.id, { method: "POST", headers: { "Content-Type": "application/json", "x-shopify-topic": "orders/create", "x-shopify-hmac-sha256": "bad" }, body: whPayload });
   check("ecommerce webhook bad signature 403", whBad.status === 403, String(whBad.status));
   store.close();
+}
+// v0.9.8 Telegram real (mock Bot API) + TikTok/X honest setup-needed
+{
+  const { createServer } = await import("node:http");
+  const sent = []; let hook = null;
+  const tg = createServer((req, res) => { let b=""; req.on("data",c=>b+=c); req.on("end",()=>{ const body=JSON.parse(b||"{}");
+    res.setHeader("Content-Type","application/json");
+    if (req.url.endsWith("/getMe")) return res.end(JSON.stringify({ok:true,result:{id:777,username:"meatco_test_bot",first_name:"MeatCo"}}));
+    if (req.url.endsWith("/setWebhook")) { hook=body; return res.end(JSON.stringify({ok:true,result:true})); }
+    if (req.url.endsWith("/sendMessage")) { sent.push(body); return res.end(JSON.stringify({ok:true,result:{message_id:99}})); }
+    if (req.url.endsWith("/deleteWebhook")) return res.end(JSON.stringify({ok:true,result:true}));
+    res.end(JSON.stringify({ok:true,result:true})); }); });
+  await new Promise(r=>tg.listen(8898,"127.0.0.1",r));
+  const ch0 = await call("GET","/api/channels",null,client);
+  const tgRow = ch0.data.channels.find(x=>x.type==="telegram"), ttRow = ch0.data.channels.find(x=>x.type==="tiktok"), xRow = ch0.data.channels.find(x=>x.type==="x");
+  check("telegram/tiktok/x channel rows", Boolean(tgRow&&ttRow&&xRow) && ttRow.status==="setup_required" && xRow.status==="setup_required" && ttRow.oauthReady===false && xRow.oauthReady===false, JSON.stringify(ch0.data.channels.map(x=>[x.type,x.status])));
+  const ttStart = await call("POST","/api/channels/tiktok/start",{},client);
+  check("tiktok honest not live without keys", ttStart.status===503 && ttStart.data.error==="setup_required" && /not live yet/i.test(ttStart.data.message), JSON.stringify(ttStart.data));
+  const xStart = await call("POST","/api/channels/x/start",{},client);
+  check("x honest not live without keys", xStart.status===503 && xStart.data.error==="setup_required" && /not live yet/i.test(xStart.data.message), JSON.stringify(xStart.data));
+  const badTok = await call("POST","/api/channels/telegram/connect",{token:"not-a-token"},client);
+  check("telegram bad token format 400", badTok.status===400, JSON.stringify(badTok.data));
+  const tgConn = await call("POST","/api/channels/telegram/connect",{token:"777:AAtest-token_1234567890abcdefghij"},client);
+  check("telegram connect botfather token", tgConn.data.ok && tgConn.data.account==="@meatco_test_bot" && hook && hook.url.includes("/webhooks/telegram/") && Boolean(hook.secret_token), JSON.stringify(tgConn.data));
+  const ch1 = await call("GET","/api/channels",null,client);
+  check("telegram connected no token leaked", ch1.data.channels.find(x=>x.type==="telegram").status==="connected" && !JSON.stringify(ch1.data).includes("AAtest-token"), JSON.stringify(ch1.data.channels.find(x=>x.type==="telegram")));
+  const whBad = await fetch(BASE+hook.url.replace(/^https?:\/\/[^/]+/,""),{method:"POST",headers:{"Content-Type":"application/json","x-telegram-bot-api-secret-token":"wrong"},body:JSON.stringify({message:{message_id:1,chat:{id:555},from:{first_name:"Karim"},text:"hi"}})});
+  check("telegram webhook bad secret 403", whBad.status===403, String(whBad.status));
+  const wh = await fetch(BASE+hook.url.replace(/^https?:\/\/[^/]+/,""),{method:"POST",headers:{"Content-Type":"application/json","x-telegram-bot-api-secret-token":hook.secret_token},body:JSON.stringify({message:{message_id:2,chat:{id:555},from:{first_name:"Karim"},text:"Beef Bone-In price?"}})});
+  const whData = await wh.json();
+  check("telegram webhook inbound + auto reply sent", wh.status===200 && whData.saved===1 && sent.length===1 && sent[0].chat_id==="555" && /899/.test(sent[0].text), JSON.stringify(whData)+" sent="+JSON.stringify(sent));
+  const inboxTg = await call("GET","/api/inbox/conversations",null,client);
+  const tgConv = inboxTg.data.conversations.find(c=>c.channel==="Telegram"&&c.channelKey==="telegram");
+  check("inbox telegram channel label", Boolean(tgConv) && tgConv.lastFrom==="ai", JSON.stringify(tgConv));
+  const human = await call("POST","/api/inbox/conversations/"+tgConv.id+"/reply",{text:"Team reply here"},client);
+  check("telegram team reply sends", human.data.delivery==="sent" && sent.length===2 && sent[1].text==="Team reply here", JSON.stringify(human.data));
+  const manage = await call("GET","/admin/customer/"+meat.workspace.id);
+  check("admin toggles telegram tiktok x", ["service_telegram","service_tiktok","service_x"].every(k=>String(manage.data).includes(k)), "missing toggle");
+  const disc = await call("DELETE","/api/channels/telegram",null,client);
+  const ch2 = await call("GET","/api/channels",null,client);
+  check("telegram disconnect", disc.data.ok && ch2.data.channels.find(x=>x.type==="telegram").status==="not_connected", JSON.stringify(ch2.data.channels.find(x=>x.type==="telegram")));
+  tg.close();
 }
 // website chat widget
 const setup = await call("GET", "/api/setup", null, client);

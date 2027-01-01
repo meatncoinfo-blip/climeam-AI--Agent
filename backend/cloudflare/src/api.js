@@ -1,15 +1,15 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.9.7-cloudflare-ecommerce-connect";
+export const VERSION = "0.9.8-cloudflare-telegram-tiktok-x";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
     services:["whatsapp","inbox","live_replies","ai_setup","simple_crm","lead_capture","human_takeover","basic_reports","invoices"] },
   growth: { key:"growth", name:"Growth", priceUsdMonthly:99, conversationsPerMonth:1000, crmLevel:"standard", teamSeats:5, channels:["whatsapp","instagram","facebook"],
     services:["whatsapp","instagram","facebook","inbox","live_replies","ai_setup","standard_crm","lead_capture","human_takeover","booking","orders","invoices","follow_up","pipeline","tags_groups","quick_replies","templates","basic_automations","analytics"] },
-  pro: { key:"pro", name:"Pro", priceUsdMonthly:199, conversationsPerMonth:2000, crmLevel:"advanced", teamSeats:10, channels:["whatsapp","instagram","facebook","website"],
-    services:["whatsapp","instagram","facebook","website_chat","all_social_media","ecommerce_sync","erp_sync","inbox","live_replies","ai_setup","advanced_crm","lead_capture","human_takeover","booking","orders","invoices","follow_up","pipeline","tags_groups","quick_replies","templates","campaigns","basic_automations","advanced_automations","chatbot_flows","fraud_checker","lead_finder","api_webhooks","white_label","analytics","advanced_analytics","custom_fields","multi_location"] },
+  pro: { key:"pro", name:"Pro", priceUsdMonthly:199, conversationsPerMonth:2000, crmLevel:"advanced", teamSeats:10, channels:["whatsapp","instagram","facebook","website","telegram","tiktok","x"],
+    services:["whatsapp","instagram","facebook","website_chat","telegram","tiktok","x","all_social_media","ecommerce_sync","erp_sync","inbox","live_replies","ai_setup","advanced_crm","lead_capture","human_takeover","booking","orders","invoices","follow_up","pipeline","tags_groups","quick_replies","templates","campaigns","basic_automations","advanced_automations","chatbot_flows","fraud_checker","lead_finder","api_webhooks","white_label","analytics","advanced_analytics","custom_fields","multi_location"] },
 };
 const SERVICE_KEYS = [...new Set(Object.values(PLANS).flatMap(p=>p.services).concat(["website_chat","basic_reports"]))];
 const TRIAL_SERVICES = ["website_chat","booking","orders"];
@@ -764,6 +764,62 @@ async function sendMetaMessage(env,channel,recipientId,text){
   const data=await graph(env,target,token,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   return data.messages?.[0]?.id||data.message_id||null;
 }
+// ---------- Telegram / TikTok / X ----------
+// Telegram is real today: client creates a bot with @BotFather, pastes token,
+// we setWebhook to /webhooks/telegram/<channelId> with a secret header.
+// TikTok/X need Climeam developer app keys + platform approval for DMs; until
+// keys are set on the server the connect button honestly says setup needed.
+const tiktokReady=(env)=>Boolean(env.TIKTOK_CLIENT_KEY&&env.TIKTOK_CLIENT_SECRET);
+const xReady=(env)=>Boolean(env.X_CLIENT_ID&&env.X_CLIENT_SECRET);
+async function telegramApi(env,token,method,body={}){
+  const base=(env.TELEGRAM_API_BASE||"https://api.telegram.org").replace(/\/+$/,"");
+  let r; try{ r=await fetch(`${base}/bot${token}/${method}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)}); }
+  catch(e){ err(502,"telegram_unreachable","Could not reach Telegram. Try again. ("+String(e.message||e).slice(0,120)+")"); }
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok||data.ok===false) err(502,"telegram_api_error",data.description||"Telegram refused the request. Check the bot token from BotFather.");
+  return data.result;
+}
+async function sendTelegramMessage(env,channel,chatId,text){
+  const token=await decryptToken(env,channel.config?.encryptedToken);
+  const m=await telegramApi(env,token,"sendMessage",{chat_id:String(chatId),text:String(text).slice(0,4096)});
+  return m?.message_id?String(m.message_id):null;
+}
+// One inbound path for non-Meta channels: save chat, human-delay auto reply,
+// credits, needs-human. send(text) delivers on that channel.
+async function inboundSocial(db,env,execCtx,{type,channel,workspaceId,senderId,name,providerId,body,send}){
+  const msgs=await docList(db,"messages",workspaceId,1000);
+  if(providerId&&msgs.some(m=>m.providerMessageId===providerId)) return {saved:0,duplicate:true};
+  let contacts=await docList(db,"contacts",workspaceId,1000);
+  let contact=contacts.find(c=>c.channel===type&&String(c.metaSenderId||"")===String(senderId));
+  if(!contact) contact=await docPut(db,"contacts",workspaceId,{name:name||"Customer",phone:null,email:null,address:null,channel:type,stage:"new",tags:[],notes:[],metaSenderId:String(senderId),lastContactAt:nowIso()});
+  let convs=await docList(db,"conversations",workspaceId,1000);
+  let conv=convs.find(c=>c.contactId===contact.id&&c.channel===type&&c.status!=="resolved");
+  if(!conv) conv=await docPut(db,"conversations",workspaceId,{contactId:contact.id,channelId:channel.id,channel:type,status:"open",aiPaused:false,unread:0,lastMessageAt:nowIso()});
+  await docPut(db,"messages",workspaceId,{conversationId:conv.id,from:"customer",text:String(body).slice(0,4000),providerMessageId:providerId||null,delivery:"sent"});
+  conv.status="open"; conv.unread=(conv.unread||0)+1; conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
+  contact.lastContactAt=nowIso(); await docPut(db,"contacts",workspaceId,contact);
+  const replyStartedAt=Date.now(), plannedDelayMs=botDelayMs(env);
+  const doReply=async()=>{ try{
+    const w=await getWorkspace(db,workspaceId);
+    if(w&&w.data.autoReply!==false&&!conv.aiPaused&&(w.data.credits?.used||0)<(w.data.credits?.limit||0)){
+      const hist=(await docList(db,"messages",workspaceId,1000)).filter(m=>m.conversationId===conv.id)
+        .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))).slice(-21,-1).map(m=>({from:m.from,text:m.text}));
+      const out=await aiReply(env,db,w,String(body).slice(0,4000),hist);
+      await waitHumanDelay(env,replyStartedAt,plannedDelayMs);
+      let delivery="sent",pid=null;
+      try{ pid=await send(out.reply); }catch(e){ delivery="not_connected"; conv.humanReason=type+" send failed: "+String(e.message||e).slice(0,200); }
+      await docPut(db,"messages",workspaceId,{conversationId:conv.id,from:"ai",text:out.reply,
+        by:["cloudflare","gemini"].includes(out.decision)?"ai":"rules",delivery,providerMessageId:pid,delayMs:plannedDelayMs,language:out.language||null});
+      if(delivery==="sent"){ w.data.credits.used=(w.data.credits.used||0)+1; w.data.credits.aiReplies=(w.data.credits.aiReplies||0)+1; await saveWorkspace(db,w); }
+      if(out.needsHuman){ conv.status="needs_human"; conv.humanReason=conv.humanReason||"Needs team help"; }
+      conv.lastMessageAt=nowIso(); await docPut(db,"conversations",workspaceId,conv);
+    } }catch{} };
+  const queued=(replyQueues.get(conv.id)||Promise.resolve()).then(doReply,doReply);
+  replyQueues.set(conv.id,queued);
+  queued.finally(()=>{ if(replyQueues.get(conv.id)===queued) replyQueues.delete(conv.id); });
+  if(execCtx?.waitUntil) execCtx.waitUntil(queued); else await queued;
+  return {saved:1,conversationId:conv.id};
+}
 const emailReady=(env)=>Boolean(env.EMAIL_PROVIDER_API_KEY&&env.EMAIL_FROM);
 // Email adapter (Resend API). Needs EMAIL_PROVIDER_API_KEY + EMAIL_FROM secrets
 // and a verified sending domain (SPF/DKIM). Without them, honestly not sent.
@@ -866,7 +922,7 @@ async function handleInner(req,env,execCtx){
         database,dbMs:Date.now()-t0,time:nowIso(),
         botReplyDelayMs:{min:BOT_DELAY_MIN_MS,max:BOT_DELAY_MAX_MS,random:true},
         connections:{database:database==="connected",ai:aiConnected(env),metaOauth:metaOauthReady(env),metaWebhook:metaWebhookReady(env),
-          email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),ownerRecovery:ownerRecoveryEnabled(env),adminNoPassword:true},
+          email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),telegram:true,tiktokOauth:tiktokReady(env),xOauth:xReady(env),ownerRecovery:ownerRecoveryEnabled(env),adminNoPassword:true},
         urls:{app:base0,webhook:base0+"/webhooks/meta",metaCallback:base0+"/api/channels/meta/callback",privacy:base0+"/privacy.html",dataDeletion:base0+"/data-deletion.html"}},database==="connected"?200:503);
     }
     if(path==="/api/plans"&&method==="GET")
@@ -882,9 +938,9 @@ async function handleInner(req,env,execCtx){
       else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,preferences,created_at,updated_at,last_login_at) VALUES(?,?,NULL,?,1,?,?,?,?)",userId,mail,name,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso(),nowIso());
       if(!await settingGet(db,"samples_seeded_v1",null)) await seedWorkspaces({user:{id:userId}});
       const token=await startSession(db,req,userId,null);
-      const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
+      const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",telegram:"Telegram",tiktok:"TikTok",x:"X",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.7. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.8. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -987,6 +1043,24 @@ async function handleInner(req,env,execCtx){
       conn.lastWebhookAt=nowIso(); conn.lastSyncAt=nowIso(); await docPut(db,"ecommerce_connections",wid,conn);
       await docPut(db,"ecommerce_log",wid,{connectionId:conn.id,ok:true,object:isProduct?"product":isOrder?"order":"webhook",message:"Webhook "+(topic||"received")+" processed."});
       return json({ok:true,received:true,...counts});
+    }
+    // Telegram webhook: per-client bot, secret header set via setWebhook.
+    const tgHook=path.match(/^\/webhooks\/telegram\/([0-9a-f-]{36})$/i);
+    if(tgHook&&method==="POST"){
+      const ch=(await docList(db,"channels",undefined,1000)).find(c=>c.id===tgHook[1]&&c.type==="telegram"&&c.status==="connected");
+      if(!ch) return json({error:"not_connected",message:"Telegram bot is not connected."},404);
+      const secret=req.headers.get("x-telegram-bot-api-secret-token")||"";
+      if(!ch.config?.webhookSecretHash||!safeEq(await sha256hex(secret),ch.config.webhookSecretHash))
+        return json({error:"webhook_signature_failed",message:"Telegram webhook secret failed."},403);
+      let payload={}; try{ payload=await req.json(); }catch{ return json({error:"invalid_json"},400); }
+      const m=payload.message||payload.edited_message;
+      if(!m||!(m.text||m.caption)) return json({ok:true,received:0,saved:0});
+      const workspaceId=ch._workspaceId||ch.workspaceId;
+      const name=[m.from?.first_name,m.from?.last_name].filter(Boolean).join(" ")||(m.from?.username?"@"+m.from.username:"Telegram customer");
+      const out=await inboundSocial(db,env,execCtx,{type:"telegram",channel:ch,workspaceId,
+        senderId:m.chat?.id,name,providerId:"tg_"+ch.id+"_"+m.message_id,body:m.text||m.caption,
+        send:(t)=>sendTelegramMessage(env,ch,m.chat.id,t)});
+      return json({ok:true,received:1,...out});
     }
     // Meta webhook (before body parse)
     if(path==="/webhooks/meta"&&method==="GET"){
@@ -2288,12 +2362,18 @@ async function handleInner(req,env,execCtx){
       const view=workspaceView(w);
       const allowed=(svc)=>view.services.find(s=>s.service===svc)?.allowed||false;
       const rows=await docList(db,"channels",wid,20);
-      const names={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram"};
-      const channels=["whatsapp","facebook","instagram"].map(type=>{
+      const names={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",telegram:"Telegram",tiktok:"TikTok",x:"X"};
+      const channels=["whatsapp","facebook","instagram","telegram","tiktok","x"].map(type=>{
         const c=rows.find(x=>x.type===type);
-        return {type,name:names[type],allowed:allowed(type),status:c?.status||"not_connected",
-          externalId:c?.externalId||null,account:c?.displayName||null,error:c?.error||null,
-          ...(c?.status==="connected"?metaTokenInfo(c.config||{}):{tokenExpiresAt:null,tokenDaysLeft:null,tokenWarning:null})};
+        const oauthReady=type==="telegram"?true:type==="tiktok"?tiktokReady(env):type==="x"?xReady(env):metaOauthReady(env);
+        return {type,name:names[type],allowed:allowed(type)||((type==="telegram")&&w.status==="trial"),
+          status:c?.status||(oauthReady?"not_connected":"setup_required"),
+          externalId:c?.externalId||null,account:c?.displayName||null,error:c?.error||null,oauthReady,
+          note:type==="telegram"?"Create a bot with @BotFather, paste its token. Messages come to this inbox."
+            :type==="tiktok"?(oauthReady?"Connect with TikTok login. DM access also needs TikTok approval.":"TikTok app keys + approval needed on Climeam server. Not live yet.")
+            :type==="x"?(oauthReady?"Connect with X login. DM access also needs X app approval.":"X app keys + approval needed on Climeam server. Not live yet."):null,
+          webhookUrl:type==="telegram"&&c?base+"/webhooks/telegram/"+c.id:null,
+          ...(c?.status==="connected"&&["whatsapp","facebook","instagram"].includes(type)?metaTokenInfo(c.config||{}):{tokenExpiresAt:null,tokenDaysLeft:null,tokenWarning:null})};
       });
       channels.push({type:"website",name:"Website chat",allowed:allowed("website_chat")||w.status==="trial",
         status:w.data.widget.enabled?"connected":"not_connected",externalId:w.data.widget.key,account:w.business_name,error:null});
@@ -2303,7 +2383,7 @@ async function handleInner(req,env,execCtx){
         pendingPages:pending?(pending.pages||[]).map(pg=>({id:pg.id,name:pg.name,instagram:pg.igId?{id:pg.igId,username:pg.igUsername}:null})):[],
         server:{meta:true,appId:metaAppId(env),oauthReady:metaOauthReady(env),webhookReady:metaWebhookReady(env),
         webhookUrl:base+"/webhooks/meta",redirectUri:base+"/api/channels/meta/callback",metaScopes:metaScopes(env),instagramMessagingScope:"requested",metaConfigId:metaConfigId(env),metaTokenExpiryDays:60,
-        privacyUrl:base+"/privacy.html",dataDeletionUrl:base+"/data-deletion.html"},channels});
+        privacyUrl:base+"/privacy.html",dataDeletionUrl:base+"/data-deletion.html",telegramReady:true,tiktokOauthReady:tiktokReady(env),xOauthReady:xReady(env)},channels});
     }
     if(path==="/api/channels/meta/start"&&method==="POST"){
       const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
@@ -2445,7 +2525,83 @@ async function handleInner(req,env,execCtx){
       await docPut(db,"data_deletion_requests","",{code,metaUserId:payload.user_id||null,status:"received"});
       return json({url:base+"/data-deletion.html?code="+code,confirmation_code:code});
     }
-    const channelRoute=path.match(/^\/api\/channels\/(whatsapp|facebook|instagram|website)$/);
+    // ---- Telegram (BotFather token, real webhook) + TikTok/X OAuth ----
+    if(path==="/api/channels/telegram/connect"&&method==="POST"){
+      const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
+      const w=await getWorkspace(db,wid); const view=workspaceView(w);
+      if(!view.services.find(s=>s.service==="telegram")?.allowed&&w.status!=="trial")
+        err(403,"plan_locked","Telegram is not in the current plan. Upgrade or ask Climeam to enable it.");
+      if(!env.META_TOKEN_ENCRYPTION_KEY) err(503,"setup_required","Server token encryption secret is not set yet.");
+      const token=text(body.token,20,200,"token").trim();
+      if(!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) err(400,"invalid_input","Paste the full bot token from @BotFather, like 123456789:AA...",{token:"Bot token format is not right."});
+      const me=await telegramApi(env,token,"getMe");
+      const existing=(await docList(db,"channels",wid,20)).find(c=>c.type==="telegram");
+      const secret=token32();
+      const saved=await docPut(db,"channels",wid,{...(existing||{}),type:"telegram",externalId:String(me.id),
+        displayName:me.username?"@"+me.username:(me.first_name||"Telegram bot"),status:"connected",
+        config:{encryptedToken:await encryptToken(env,token),webhookSecretHash:await sha256hex(secret),connectedAt:nowIso(),tokenHint:"encrypted server side"},error:null});
+      try{ await telegramApi(env,token,"setWebhook",{url:base+"/webhooks/telegram/"+saved.id,secret_token:secret,allowed_updates:["message"]}); }
+      catch(e){ saved.status="error"; saved.error="Bot token saved, but Telegram webhook setup failed: "+String(e.message||e).slice(0,180); await docPut(db,"channels",wid,saved); throw e; }
+      await audit(db,ctx,"telegram_connected",wid,{bot:me.username||me.id});
+      return json({ok:true,status:"connected",account:saved.displayName,webhookUrl:base+"/webhooks/telegram/"+saved.id,
+        message:"Telegram "+saved.displayName+" connected. Send it a message to test."});
+    }
+    const socialStart=path.match(/^\/api\/channels\/(tiktok|x)\/start$/);
+    if(socialStart&&method==="POST"){
+      const type=socialStart[1], wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
+      const ready=type==="tiktok"?tiktokReady(env):xReady(env);
+      if(!ready) err(503,"setup_required",type==="tiktok"
+        ?"TikTok is not live yet. Climeam must add TikTok developer app keys on the server and get TikTok approval for messages. No customer step can skip this."
+        :"X is not live yet. Climeam must add X developer app keys on the server and get X approval for direct messages. No customer step can skip this.");
+      const w=await getWorkspace(db,wid); const view=workspaceView(w);
+      if(!view.services.find(s=>s.service===type)?.allowed)
+        err(403,"plan_locked",(type==="tiktok"?"TikTok":"X")+" is not in the current plan. Upgrade or ask Climeam to enable it.");
+      const state=token32(), verifier=token32()+token32();
+      await run(db,"INSERT INTO oauth_states(id,token_hash,workspace_id,user_id,channel,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
+        uid(),await sha256hex(state),wid,ctx.user.id,type,new Date(Date.now()+15*60000).toISOString(),nowIso());
+      await docPut(db,"oauth_pkce",wid,{stateHash:await sha256hex(state),verifier,expiresAt:new Date(Date.now()+15*60000).toISOString()});
+      const redirect=base+"/api/channels/"+type+"/callback";
+      let authUrl;
+      if(type==="tiktok") authUrl="https://www.tiktok.com/v2/auth/authorize/?"+new URLSearchParams({client_key:env.TIKTOK_CLIENT_KEY,scope:"user.info.basic",response_type:"code",redirect_uri:redirect,state}).toString();
+      else { const challenge=b64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
+        authUrl="https://twitter.com/i/oauth2/authorize?"+new URLSearchParams({response_type:"code",client_id:env.X_CLIENT_ID,redirect_uri:redirect,scope:"tweet.read users.read dm.read dm.write offline.access",state,code_challenge:challenge,code_challenge_method:"S256"}).toString(); }
+      return json({ok:true,authUrl});
+    }
+    const socialCb=path.match(/^\/api\/channels\/(tiktok|x)\/callback$/);
+    if(socialCb&&method==="GET"){
+      const type=socialCb[1], code=url.searchParams.get("code"), state=url.searchParams.get("state")||"";
+      const fail=(msg)=>Response.redirect(base+"/#/app/channels?"+type+"=error&message="+encodeURIComponent(msg),302);
+      if(url.searchParams.get("error")) return fail(url.searchParams.get("error_description")||"Connection was cancelled.");
+      if(!code||!state) return fail("No connection code returned.");
+      const st=await one(db,"SELECT * FROM oauth_states WHERE token_hash=? AND channel=? AND expires_at>?",await sha256hex(state),type,nowIso());
+      if(!st) return fail("Connection link expired. Click Connect again.");
+      await run(db,"DELETE FROM oauth_states WHERE id=?",st.id);
+      try{
+        const redirect=base+"/api/channels/"+type+"/callback"; let tok,account=null,externalId=null;
+        if(type==="tiktok"){
+          const r=await fetch((env.TIKTOK_API_BASE||"https://open.tiktokapis.com")+"/v2/oauth/token/",{method:"POST",
+            headers:{"Content-Type":"application/x-www-form-urlencoded"},
+            body:new URLSearchParams({client_key:env.TIKTOK_CLIENT_KEY,client_secret:env.TIKTOK_CLIENT_SECRET,code,grant_type:"authorization_code",redirect_uri:redirect})});
+          tok=await r.json().catch(()=>({})); if(!r.ok||!tok.access_token) throw new Error(tok.error_description||tok.message||"TikTok token exchange failed.");
+          externalId=tok.open_id||null; account=externalId?"TikTok "+externalId:"TikTok account";
+        }else{
+          const stateHash=await sha256hex(state); const pk=(await docList(db,"oauth_pkce",st.workspace_id,10)).find(x=>x.stateHash===stateHash);
+          const r=await fetch((env.X_API_BASE||"https://api.twitter.com")+"/2/oauth2/token",{method:"POST",
+            headers:{"Content-Type":"application/x-www-form-urlencoded",Authorization:"Basic "+btoa(env.X_CLIENT_ID+":"+env.X_CLIENT_SECRET)},
+            body:new URLSearchParams({code,grant_type:"authorization_code",redirect_uri:redirect,code_verifier:pk?.verifier||""})});
+          tok=await r.json().catch(()=>({})); if(!r.ok||!tok.access_token) throw new Error(tok.error_description||"X token exchange failed.");
+          try{ const meR=await fetch((env.X_API_BASE||"https://api.twitter.com")+"/2/users/me",{headers:{Authorization:"Bearer "+tok.access_token}});
+            const me=await meR.json().catch(()=>({})); externalId=me.data?.id||null; account=me.data?.username?"@"+me.data.username:"X account"; }catch{ account="X account"; }
+        }
+        const existing=(await docList(db,"channels",st.workspace_id,20)).find(c=>c.type===type);
+        await docPut(db,"channels",st.workspace_id,{...(existing||{}),type,externalId,displayName:account,status:"connected",
+          config:{encryptedToken:await encryptToken(env,tok.access_token),refreshToken:tok.refresh_token?await encryptToken(env,tok.refresh_token):null,
+            connectedAt:nowIso(),tokenHint:"encrypted server side",note:"DM send/read still needs platform approval."},error:null});
+        await audit(db,{user:{id:st.user_id}},type+"_connected",st.workspace_id,{});
+        return Response.redirect(base+"/#/app/channels?"+type+"=connected",302);
+      }catch(e){ return fail(String(e.message||e).slice(0,300)); }
+    }
+    const channelRoute=path.match(/^\/api\/channels\/(whatsapp|facebook|instagram|website|telegram|tiktok|x)$/);
     if(channelRoute&&method==="PUT"){
       const wid=requireWorkspace(ctx,true); if(!boss(ctx)) err(403,"not_allowed","Only owner or admin.");
       const type=channelRoute[1];
@@ -2462,6 +2618,7 @@ async function handleInner(req,env,execCtx){
       const type=channelRoute[1];
       if(type==="website"){ const w=await getWorkspace(db,wid); w.data.widget.enabled=false; await saveWorkspace(db,w); return json({ok:true}); }
       const existing=(await docList(db,"channels",wid,20)).find(c=>c.type===type);
+      if(existing&&type==="telegram"&&existing.config?.encryptedToken){ try{ const t=await decryptToken(env,existing.config.encryptedToken); await telegramApi(env,t,"deleteWebhook",{drop_pending_updates:false}); }catch{} }
       if(existing){ existing.status="not_connected"; existing.config={}; existing.externalId=null; existing.displayName=null;
         await docPut(db,"channels",wid,existing); }
       await audit(db,ctx,"channel_disconnected",wid,{channel:type});
@@ -2469,7 +2626,7 @@ async function handleInner(req,env,execCtx){
     }
 
     // ---- inbox ----
-    const chanName=(c)=>({whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website:"Website"}[c]||c);
+    const chanName=(c)=>({whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website:"Website",telegram:"Telegram",tiktok:"TikTok",x:"X"}[c]||c);
     async function convShape(wid,c,contacts,msgs){
       const contact=contacts.find(x=>x.id===c.contactId);
       const mine=msgs.filter(m=>m.conversationId===c.id).sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -2500,12 +2657,14 @@ async function handleInner(req,env,execCtx){
           const ch=(await docList(db,"channels",wid,20)).find(c=>c.type===conv.channel&&c.status==="connected");
           const contact=await docGet(db,"contacts",conv.contactId,wid);
           const recipient=contact?.metaSenderId||contact?.phone;
-          if(ch&&recipient){ try{ await sendMetaMessage(env,ch,recipient,txt); delivery="sent"; }catch(e){ delivery="not_connected"; } }
+          if(ch&&recipient){ try{ if(conv.channel==="telegram") await sendTelegramMessage(env,ch,recipient,txt);
+            else if(["whatsapp","facebook","instagram"].includes(conv.channel)) await sendMetaMessage(env,ch,recipient,txt);
+            else throw new Error("not live"); delivery="sent"; }catch(e){ delivery="not_connected"; } }
         }
         const m=await docPut(db,"messages",wid,{conversationId:conv.id,from:"human",text:txt,delivery,author:ctx.user.name});
         conv.lastMessageAt=nowIso(); conv.unread=0; await docPut(db,"conversations",wid,conv);
         return json({ok:true,id:m.id,delivery,
-          message:delivery==="sent"?"Reply sent.":"Saved, but not sent. Connect this Meta channel first, or check its token."});
+          message:delivery==="sent"?"Reply sent.":"Saved, but not sent. Connect this channel first, or check its token/approval."});
       }
       if(method==="GET"){
         const [contacts,msgs]=await Promise.all([docList(db,"contacts",wid,1000),docList(db,"messages",wid,2000)]);

@@ -161,8 +161,12 @@ li.done .step-no{background:var(--color-success-soft);color:var(--color-success-
 .chan-facebook{color:#1663d9;background:rgba(24,119,242,.12)}
 .chan-instagram{color:#b02a72;background:rgba(225,48,108,.12)}
 .chan-website{color:var(--color-primary-text);background:var(--color-primary-soft)}
+.chan-telegram{color:#0b6fa4;background:rgba(34,158,217,.14)}
+.chan-tiktok{color:#111;background:rgba(0,0,0,.08)}
+.chan-x{color:#111;background:rgba(0,0,0,.08)}
 .avatar i.chan-whatsapp{color:#0b7a43}.avatar i.chan-facebook{color:#1663d9}
 .avatar i.chan-instagram{color:#b02a72}.avatar i.chan-website{color:var(--color-primary-text)}
+.avatar i.chan-telegram{color:#0b6fa4}.avatar i.chan-tiktok{color:#111}.avatar i.chan-x{color:#111}
 .chat-name{gap:8px}.chat-name .chan{margin-inline-start:auto}
 .chat-last em.from-customer{color:var(--color-text-secondary)}
 .chat-last em.from-ai{color:#0b7a43}.chat-last em.from-human{color:var(--color-primary-text)}

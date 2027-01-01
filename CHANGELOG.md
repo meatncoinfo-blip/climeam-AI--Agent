@@ -1,3 +1,9 @@
+## 0.9.8 - Telegram / TikTok / X connect options
+- Client Channels: new Telegram, TikTok and X card with brand icons; inbox channel pills/filter/avatar for Telegram/TikTok/X; admin Manage toggles Telegram/TikTok/X (Pro plan).
+- Telegram real: @BotFather token paste in client panel, token encrypted, getMe verify, setWebhook /webhooks/telegram/<id> with secret header, inbound messages to inbox, human-delay AI auto reply + credits, team reply sends back, disconnect deletes webhook + token.
+- Fix Online store missing from left menu (CLIENT_MENU had no ecommerce entry, shell filtered it out); Channels now also shows Online store card (Shopify/WooCommerce/Other with status + Connect/Manage).
+- TikTok/X honest placeholders: connect buttons + OAuth start/callback code ready, but until Climeam developer app keys (TIKTOK_CLIENT_KEY/SECRET, X_CLIENT_ID/SECRET) are set on server and platform DM approval granted, status shows Setup needed and connect returns clear not-live message. No fake connected state.
+
 ## 0.9.7 - Ecommerce connect: Shopify / WooCommerce / custom store
 - User panel Online store screen: store address + API key/token (encrypted server side, never shown again), Test connection (real store API call), Sync products and orders into AI catalogue + Orders (upsert, no duplicates), disconnect deletes key.
 - Shopify Admin API (read_products/read_orders token), WooCommerce REST API (consumer key/secret), custom ecommerce site GET /products + /orders JSON.
