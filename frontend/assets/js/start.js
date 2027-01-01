@@ -32,29 +32,20 @@
   function typing() { return Boolean(win.__authTyped); }
 
   if (win.ADMIN_PAGE && !link) {
-    // Admin must never sit on a white splash. Show sign-in at once (or the
-    // checking shell for a company page), check the session in the
-    // background with a 4s cap, then move only if a valid admin session
-    // exists. No valid session: sign-in stays. Stale session: cleared.
+    // No password work in admin (owner direction 2027-01-01): open the
+    // dashboard directly. If a valid admin session already exists use it,
+    // otherwise POST /api/admin/open creates the owner session at once.
+    // WARNING: anyone with the admin link can open it. Clients still
+    // sign in with a password on the normal site.
     var hash = win.location.hash || '';
     if (!/^#\/(company|account|app)/.test(hash)) {
-      if (hash !== '#/signin') history.replaceState(null, '', win.location.pathname + '#/signin');
-      A.render();
-    } else {
-      A.render(); // company route shows its checking shell while auth is pending
+      history.replaceState(null, '', win.location.pathname + '#/company/overview');
     }
+    A.render(); // company route shows its opening shell while auth is pending
     A.refresh().then(function () {
-      var now = win.location.hash || '';
-      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) {
-        if (/^#\/(signin|login|admin)?$/.test(now) && !typing()) A.go('#/company/overview');
-        else if (/^#\/(company|account|app)/.test(now)) A.render(true);
-      } else if (/^#\/(company|account|app)/.test(now)) {
-        A.go('#/signin');
-      } else if (A.me.signedIn && !typing()) {
-        A.render(true); // signed in but not staff: show the no-access page
-      }
-      // Signed out on #/signin: the form already shown stays as-is.
-    });
+      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) { A.render(true); return; }
+      return A.openAdmin();
+    }).catch(function () { A.go('#/signin'); });
     A.loadSite();
     return;
   }

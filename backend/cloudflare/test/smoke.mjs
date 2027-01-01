@@ -9,9 +9,9 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.6-cloudflare-meta-send-email-adapter" && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.8.7-cloudflare-admin-no-password" && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
-check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
+check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
 check("bootstrap owner email only", wrongAdmin.status === 403 || wrongAdmin.data.error === "admin_exists", wrongAdmin.status + " " + JSON.stringify(wrongAdmin.data));
 const boot = await call("POST", "/api/admin/bootstrap", { email: "saad@climeam.com", password: "Test-Admin-Pass-2026!", name: "Saad" });
@@ -46,6 +46,16 @@ check("Meat & Co. 300 credits", meat && meat.credits.limit === 300 && meat.credi
 const premier = dash.data.customers.find(c => c.workspace.businessName === "Premier Pro Demo");
 check("Premier Pro 2000 credits", premier && premier.workspace.planKey === "pro" && premier.credits.limit === 2000, JSON.stringify(premier?.credits));
 check("Premier all service access", premier && premier.services.length >= 36 && premier.services.every(x => x.allowed), JSON.stringify(premier?.services?.filter(x=>!x.allowed)));
+// v0.8.7 owner direction: admin opens with NO password/code/token at all.
+const openAdmin = await call("POST", "/api/admin/open", {});
+check("admin opens no password", openAdmin.status === 200 && openAdmin.data.adminNoPassword === true && Boolean(openAdmin.data.sessionToken) && openAdmin.data.signedIn && openAdmin.data.user.isCompanyAdmin && openAdmin.data.user.email === "saad@climeam.com", JSON.stringify(openAdmin.data).slice(0,200));
+check("admin open sets session cookie", (openAdmin.headers.get("set-cookie") || "").includes("HttpOnly"), openAdmin.headers.get("set-cookie") || "none");
+const openMe = await call("GET", "/api/auth/me", null, openAdmin.data.sessionToken);
+check("admin open session persists", openMe.data.signedIn && openMe.data.user.isCompanyAdmin, JSON.stringify(openMe.data).slice(0,200));
+const openDash = await call("GET", "/api/admin/dashboard", null, openAdmin.data.sessionToken);
+check("admin open dashboard loads", Array.isArray(openDash.data.customers) && openDash.data.customers.length >= 2, JSON.stringify(openDash.data.totals));
+const openAgain = await call("POST", "/api/admin/open", {});
+check("admin open again no password", openAgain.status === 200 && Boolean(openAgain.data.sessionToken), JSON.stringify(openAgain.data).slice(0,160));
 // owner recovery: enabled only when OWNER_RECOVERY_SECRET is set in the server env
 const recStatus = await call("GET", "/api/admin/bootstrap/status");
 check("owner admin exists in status", recStatus.data.adminExists && recStatus.data.ownerExists && recStatus.data.ownerIsAdmin, JSON.stringify(recStatus.data));

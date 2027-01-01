@@ -1,3 +1,11 @@
+## 0.8.7 - Admin panel opens with no password (owner direction)
+
+- Owner said 2027-01-01: no password work in the admin panel. `/admin` now opens the company dashboard directly: the page reuses a valid admin session or calls new `POST /api/admin/open`, which creates the owner admin session with no password, code or token, seeds Meat & Co. + Premier Pro Demo + Pilot Test Clinic, and audit-logs `company_admin_opened_no_password`.
+- SECURITY WARNING: anyone who has the admin link can open the full admin panel and see/change every customer. The warning is shown on the admin opening page and on every admin screen. Do not share the admin link. Turning password protection back on needs a new release.
+- Client accounts are unchanged: client sign-in still needs the client password, wrong client password still returns 401, and a client session is still blocked from the admin dashboard (403).
+- Health and bootstrap status now report `adminNoPassword: true` / `passwordRequired: false` so the state is never hidden.
+- Owner recovery secret is no longer needed for admin access; delete `OWNER_RECOVERY_SECRET` in Cloudflare after deploy.
+
 ## 0.8.6 - Meta outbound send + email adapter (backend audit)
 
 - Root gap: webhook saved Meta messages but no code sent replies back. Added decryptToken + sendMetaMessage (WhatsApp/Facebook/Instagram), webhook auto AI reply with history + credit deduction, human inbox reply now sends via Meta.

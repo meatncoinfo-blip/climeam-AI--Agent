@@ -618,7 +618,7 @@
     if(cacheable&&win.__apiCache[cacheKey]&&Date.now()-win.__apiCache[cacheKey].at<20000)return Promise.resolve(win.__apiCache[cacheKey].data);
     if(cacheable&&win.__apiFlight[cacheKey])return win.__apiFlight[cacheKey]; var ctl=window.AbortController?new AbortController():null; var timer=ctl?setTimeout(function(){ctl.abort();},timeout):null; var tok=''; try{tok=win.localStorage.getItem('climeam.session')||'';}catch(e){} var hd=body?{'Content-Type':'application/json'}:{}; if(tok)hd.Authorization='Bearer '+tok; var flight=fetch(base+path, { method: method, credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined, signal: ctl?ctl.signal:undefined })
       .catch(function () { if(timer)clearTimeout(timer); throw { status: 0, message: 'This is taking too long. Check your internet, then tap Try again.' }; })
-      .then(function (r) { if(timer)clearTimeout(timer); if(!/^\/api\/(auth\/login|admin\/recover|admin\/bootstrap)$/.test(path)) checkVersion(r); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){clearStoredToken(tok);} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){var changed=storedToken()!==d.sessionToken;try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} if(changed){win.__authGen=(win.__authGen||0)+1;win.__homePromise=null;win.__apiCache={};}} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){clearStoredToken(tok);} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
+      .then(function (r) { if(timer)clearTimeout(timer); if(!/^\/api\/(auth\/login|admin\/open|admin\/recover|admin\/bootstrap)$/.test(path)) checkVersion(r); return r.text().then(function (x) { var d = {}; try { d = JSON.parse(x); } catch (e) { /* not JSON */ } if (!r.ok){ if(r.status===401&&path!=='/api/auth/login'){clearStoredToken(tok);} throw { status: r.status, code: d.error, message: d.message || 'Something went wrong. Please try again.', fields: d.fields || {} }; } if(method!=='GET'&&win.__apiCache)win.__apiCache={}; if(d&&d.sessionToken){var changed=storedToken()!==d.sessionToken;try{win.localStorage.setItem('climeam.session',d.sessionToken);}catch(e){} if(changed){win.__authGen=(win.__authGen||0)+1;win.__homePromise=null;win.__apiCache={};}} if(path==='/api/auth/logout'||(path==='/api/auth/me'&&d&&d.signedIn===false)){clearStoredToken(tok);} if(cacheable){win.__apiCache[cacheKey]={at:Date.now(),data:d};} return d; }); });
     if(cacheable){win.__apiFlight[cacheKey]=flight; flight.then(function(){delete win.__apiFlight[cacheKey];},function(){delete win.__apiFlight[cacheKey];});}
     return flight;
   }
@@ -1230,15 +1230,23 @@
     var ready = (r && r.signedIn && r.user) ? Promise.resolve() : A.refresh().then(function () {
       if (!A.me.signedIn) return new Promise(function (res) { setTimeout(res, 350); }).then(function () { return A.refresh(true); });
     });
-    return ready.then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Password accepted but dashboard did not open. Tap Sign in again, or reload this page.', fields: {} }; A.toast('Signed in. Opening dashboard...'); return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
+    return ready.then(function () { if (win.ADMIN_PAGE) { if (!A.me.signedIn || !A.me.user || !A.me.user.isCompanyAdmin) throw { status: 401, message: 'Admin did not open. Tap Open admin again, or reload this page.', fields: {} }; A.toast('Opening admin dashboard...'); return A.go('#/company/overview'); } if (A.me.user && A.me.user.isCompanyAdmin && !(A.me.workspaces && A.me.workspaces.length)) { win.location.href = '/admin#/company/overview'; return; } A.go(A.me.workspaces && A.me.workspaces.length ? '#/app/home' : '#/app/settings'); });
   }
   A.signOut = function () { return A.raw('POST', '/api/auth/logout', {}).then(function () { win.location.hash = '#/'; win.location.reload(); }); };
+  // Owner direction: no password work in admin. /admin opens directly.
+  A.openAdmin = function () { return A.raw('POST', '/api/admin/open', {}).then(enter); };
 
   // ---------- Sign in, create account, links ----------
   function authPage(title, nodes) { var box = h('div', { class: 'auth-card', id: 'authBox' }, nodes); if (win.ADMIN_PAGE) { doc.body.className = 'site'; doc.getElementById('top').replaceChildren(h('header', { class: 'site-head' }, h('div', { class: 'wrap head-row' }, h('span', { class: 'brand' }, A.logo(), A.logo(true)), h('span', { class: 'staff-tag' }, 'Company Dashboard')))); doc.getElementById('bottom').replaceChildren(); A.show(title, [h('div', { class: 'auth-wrap' }, box)], 'site-main'); } else A.sitePage('#/signin', title, [h('div', { class: 'auth-wrap' }, box)]); }
   function signIn(up, plan) {
     var me = A.me, staff = win.ADMIN_PAGE;
-    /* sign-in fields always show (live fix) */
+    if (staff) {
+      if (me.signedIn && A.authReady && me.user && me.user.isCompanyAdmin) return A.go('#/company/overview');
+      authPage('Company Admin', [h('h1', {}, 'Opening admin...'), h('p', {}, 'No password needed for the admin panel.'), A.note('warn', 'Admin password is off. Anyone with this link can open the admin panel and see every customer. Client accounts still need a password.'), btn('Open admin dashboard', function () { return A.openAdmin(); })]);
+      if (!win.__adminOpening) { win.__adminOpening = true; A.openAdmin().catch(function () { win.__adminOpening = false; }); }
+      return;
+    }
+    /* client sign-in fields always show (live fix) */
     if (staff && me.signedIn && !me.user.isCompanyAdmin) return authPage('No access', [h('h1', {}, 'No staff access'), h('p', {}, own(me.user.email)), A.note('warn', 'This page is only for the Climeam team.'), btn('Sign out', A.signOut, 'quiet')]);
     if (me.signedIn && A.authReady) return A.go(staff ? '#/company/overview' : '#/app/home');
     // Signed in with the temporary password from the email. The server opens nothing until an own password is saved.
@@ -1274,7 +1282,7 @@
   A.industryOptions = function () { return Object.keys(win.Climeam.industries).map(function (k) { return [k, win.Climeam.industries[k].label]; }).concat([['other', 'Other']]); };
   A.signIn = signIn;
   A.route(/^\/(?:signin|login)$/, function () { signIn(false); });
-  A.route(/^\/admin(?:\/(?:login|signin))?$/, function () { win.location.href = '/admin' + (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin ? '#/company/overview' : '#/signin'); });
+  A.route(/^\/admin(?:\/(?:login|signin))?$/, function () { win.location.href = '/admin#/company/overview'; });
   if (!win.ADMIN_PAGE) A.route(/^\/company(?:\/.*)?$/, function () { win.location.href = '/admin' + win.location.hash; });
   A.route(/^\/signup(?:\/(\w+))?$/, function (plan) { signIn(true, plan); });
   A.useLink = function (token) { linkToken = token; authPage('Open link', [A.later(A.raw('POST', '/api/auth/link/check', { token: token }), drawLink)]); };
@@ -2007,8 +2015,9 @@
 
 ;
 /* assets/js/admin.js */
-/* The Company Admin Dashboard, for Climeam staff. It opens only at /admin, after sign-in with a second step.
-   The server checks every request again, so hiding this page is not what protects it. */
+/* The Company Admin Dashboard. Owner direction 2027-01-01: no password.
+   /admin opens directly for anyone with the link. Client accounts still
+   need a password. Do not share the admin link. */
 (function (win) {
   var A = win.App, h = A.h, own = A.own, icon = A.icon, btn = A.btn, mini = A.mini, card = A.card, field = A.field, form = A.form, table = A.table, badge = A.badge, note = A.note, I = win.I18N, K = win.Climeam, P = K.plans, B = K.billing, doc = document;
   var NAV = [['overview', 'Overview', 'chart'], ['customers', 'Customers', 'users'], ['billing', 'Billing', 'wallet'], ['requests', 'Requests', 'inbox'], ['customize', 'Customize', 'palette'], ['log', 'Audit log', 'clock'], ['settings', 'Setup', 'gear']];
@@ -2027,7 +2036,7 @@
       h('header', { class: 'app-head' }, h('a', { class: 'brand', href: base + '/overview', 'aria-label': 'Climeam' }, A.logo(), A.logo(true)), h('span', { class: 'ws-name' }, 'Company Admin'), h('a', { class: 'icon-btn', href: '#/account', 'aria-label': 'My account', title: 'My account' }, icon('shield')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Sign out', title: 'Sign out', onclick: function () { A.signOut(); } }, icon('out')))].filter(Boolean));
     var more = function () { var d = A.sheet('Menu', h('nav', { class: 'menu-list', 'aria-label': 'Admin', onclick: function (e) { if (e.target.closest('a')) d.close(); } }, NAV.map(item)), { cls: 'menu-sheet' }); };
     doc.getElementById('bottom').replaceChildren(h('nav', { class: 'bottom-nav', 'aria-label': 'Quick menu' }, NAV.slice(0, 4).map(item), h('button', { type: 'button', onclick: more }, icon('menu'), h('span', {}, 'More'))));
-    A.show(title, [h('aside', { class: 'side' }, h('nav', { 'aria-label': 'Company Admin Dashboard' }, NAV.map(item))), h('div', { class: 'screen' }, nodes)], 'app-main');
+    A.show(title, [h('aside', { class: 'side' }, h('nav', { 'aria-label': 'Company Admin Dashboard' }, NAV.map(item))), h('div', { class: 'screen' }, [note('warn', 'Admin password is off. Anyone with this link can open admin and see every customer. Do not share this link.')].concat(nodes))], 'app-main');
   }
   function heading(t, actions) { return h('div', { class: 'screen-head' }, h('h1', {}, t), actions && h('div', { class: 'row' }, actions)); }
 
@@ -2042,10 +2051,10 @@
     if (!SCREENS[name]) return A.notFound();
     var t = (NAV.filter(function (x) { return x[0] === name; })[0] || [0, 'Customer'])[1], hash = win.location.hash;
     shell(name === 'customer' ? 'customers' : name, t, [heading(t), h('p', { class: 'loading', role: 'status' }, 'Loading dashboard...')]);
-    var settled=false; var watchdog=setTimeout(function(){ if(settled||win.location.hash!==hash) return; shell(name,t,[heading(t),note('bad','Dashboard is slow or offline.'),h('div',{class:'row'},btn('Try again',function(){win.__apiCache={};again();}),mini('Sign in again',function(){A.clearSession();A.authReady=true;A.go('#/signin');}))]); },7000); get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); settled=true; clearTimeout(watchdog); }).catch(function (e) { settled=true; clearTimeout(watchdog); if (win.location.hash !== hash) return; e = A.explain(e); if (e.status === 401 || e.status === 403) { A.clearSession(); A.authReady = true; return A.go('#/signin'); } shell(name, t, [heading(t), note('bad', 'Dashboard is slow or offline. ' + e.message), h('div', { class: 'row' }, btn('Try again', function () { win.__apiCache = {}; again(); }), mini('Sign in again', function () { A.clearSession(); A.authReady = true; A.go('#/signin'); }))]); });
+    var settled=false; var watchdog=setTimeout(function(){ if(settled||win.location.hash!==hash) return; shell(name,t,[heading(t),note('bad','Dashboard is slow or offline.'),h('div',{class:'row'},btn('Try again',function(){win.__apiCache={};again();}),mini('Open admin again',function(){A.clearSession();A.authReady=true;win.__adminOpening=false;A.go('#/signin');}))]); },7000); get('/api/admin/dashboard').then(function (d) { if (win.location.hash !== hash) return; data = d; shell(name === 'customer' ? 'customers' : name, t, SCREENS[name](sub, d)); settled=true; clearTimeout(watchdog); }).catch(function (e) { settled=true; clearTimeout(watchdog); if (win.location.hash !== hash) return; e = A.explain(e); if (e.status === 401 || e.status === 403) { A.clearSession(); A.authReady = true; return A.go('#/signin'); } shell(name, t, [heading(t), note('bad', 'Dashboard is slow or offline. ' + e.message), h('div', { class: 'row' }, btn('Try again', function () { win.__apiCache = {}; again(); }), mini('Open admin again', function () { A.clearSession(); A.authReady = true; win.__adminOpening = false; A.go('#/signin'); }))]); });
   }
   A.route(/^\/company(?:\/([\w-]+))?(?:\/([\w-]+))?$/, function (name, sub) {
-    if (!win.ADMIN_PAGE) return A.notFound(); if (!A.authReady && !A.me.signedIn) return shell('overview', 'Overview', [heading('Overview'), h('p', { class: 'loading', role: 'status' }, 'Checking sign-in...'), mini('Go to sign in', '#/signin')]); if (!A.me.signedIn) return A.go('#/signin');
+    if (!win.ADMIN_PAGE) return A.notFound(); if (!A.authReady && !A.me.signedIn) return shell('overview', 'Overview', [heading('Overview'), h('p', { class: 'loading', role: 'status' }, 'Opening admin...'), mini('Open admin', '#/signin')]); if (!A.me.signedIn) return A.go('#/signin');
     if (!A.me.user.isCompanyAdmin) return A.sitePage('', 'Not allowed', [A.section('page-top', [note('warn', 'This account has no access to this page.'), mini('Sign out', A.signOut)])]);
     if (A.me.adminNeedsMfa) return A.sitePage('', 'Two-step sign-in', [A.section('page-top', [h('h1', {}, 'Turn on two-step sign-in first'), h('p', { class: 'lead' }, 'Staff can open customer data only after this step.'), A.panel('security')])]);
     open(name, sub);
@@ -2187,29 +2196,20 @@
   function typing() { return Boolean(win.__authTyped); }
 
   if (win.ADMIN_PAGE && !link) {
-    // Admin must never sit on a white splash. Show sign-in at once (or the
-    // checking shell for a company page), check the session in the
-    // background with a 4s cap, then move only if a valid admin session
-    // exists. No valid session: sign-in stays. Stale session: cleared.
+    // No password work in admin (owner direction 2027-01-01): open the
+    // dashboard directly. If a valid admin session already exists use it,
+    // otherwise POST /api/admin/open creates the owner session at once.
+    // WARNING: anyone with the admin link can open it. Clients still
+    // sign in with a password on the normal site.
     var hash = win.location.hash || '';
     if (!/^#\/(company|account|app)/.test(hash)) {
-      if (hash !== '#/signin') history.replaceState(null, '', win.location.pathname + '#/signin');
-      A.render();
-    } else {
-      A.render(); // company route shows its checking shell while auth is pending
+      history.replaceState(null, '', win.location.pathname + '#/company/overview');
     }
+    A.render(); // company route shows its opening shell while auth is pending
     A.refresh().then(function () {
-      var now = win.location.hash || '';
-      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) {
-        if (/^#\/(signin|login|admin)?$/.test(now) && !typing()) A.go('#/company/overview');
-        else if (/^#\/(company|account|app)/.test(now)) A.render(true);
-      } else if (/^#\/(company|account|app)/.test(now)) {
-        A.go('#/signin');
-      } else if (A.me.signedIn && !typing()) {
-        A.render(true); // signed in but not staff: show the no-access page
-      }
-      // Signed out on #/signin: the form already shown stays as-is.
-    });
+      if (A.me.signedIn && A.me.user && A.me.user.isCompanyAdmin) { A.render(true); return; }
+      return A.openAdmin();
+    }).catch(function () { A.go('#/signin'); });
     A.loadSite();
     return;
   }

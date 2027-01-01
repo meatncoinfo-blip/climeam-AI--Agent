@@ -48,6 +48,8 @@ the AI binding is missing: add Workers AI binding named AI, then redeploy.
 
 ## 4. Admin saad@climeam.com
 Admin URL: https://climeamai.meatnco.com/admin  (also #/admin and #/login redirect there)
+
+v0.8.7: admin opens with NO password (owner direction). Anyone with the admin link can open it. Client sign-in still needs a password. Delete OWNER_RECOVERY_SECRET after deploying v0.8.7; it is no longer needed.
 If no admin exists: open /admin, use "First time? Create company admin"
 (no setup token) with saad@climeam.com + new password. It signs in and seeds
 Meat & Co. + Pilot Test Clinic in the same response. The form disappears

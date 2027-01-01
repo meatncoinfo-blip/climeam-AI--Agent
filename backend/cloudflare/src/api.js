@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.8.6-cloudflare-meta-send-email-adapter";
+export const VERSION = "0.8.7-cloudflare-admin-no-password";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -524,7 +524,7 @@ async function handleInner(req,env){
         aiProvider:aiProvider(env),aiModel:aiModel(env),aiFallback:env.AI?.run?(env.GEMINI_API_KEY?"gemini_then_rule_based":"rule_based"):env.GEMINI_API_KEY?"rule_based":null,
         database,dbMs:Date.now()-t0,time:nowIso(),
         connections:{database:database==="connected",ai:aiConnected(env),metaOauth:metaOauthReady(env),metaWebhook:metaWebhookReady(env),
-          email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),ownerRecovery:ownerRecoveryEnabled(env)},
+          email:emailReady(env),payment:Boolean(env.STRIPE_SECRET_KEY||env.PAYPAL_CLIENT_ID),ownerRecovery:ownerRecoveryEnabled(env),adminNoPassword:true},
         urls:{app:base0,webhook:base0+"/webhooks/meta",metaCallback:base0+"/api/channels/meta/callback",privacy:base0+"/privacy.html",dataDeletion:base0+"/data-deletion.html"}},database==="connected"?200:503);
     }
     if(path==="/api/plans"&&method==="GET")
@@ -735,11 +735,29 @@ async function handleInner(req,env){
       await audit(db,{user:{id:u.id}},"login");
       return json({ok:true,mfaRequired:mfaPending,...(mfaPending?{sessionToken:token}:await mePayload(db,u.id,token,mem?.workspace_id||null))},200,{"Set-Cookie":cookieHeader(token)});
     }
+    if(path==="/api/admin/open"&&method==="POST"){
+      // Owner direction 2027-01-01: no password work in the admin panel.
+      // Opening /admin creates an owner admin session with no password,
+      // code or token. WARNING: anyone who has the admin link can open
+      // the full company dashboard and every customer workspace. Client
+      // accounts are unchanged and still need their own password.
+      const mail="saad@climeam.com", name="Abdullah Al Muttaki Saad";
+      const existingUser=await one(db,"SELECT id FROM users WHERE email=? COLLATE NOCASE",mail);
+      const userId=existingUser?.id||uid();
+      if(existingUser) await run(db,"UPDATE users SET full_name=?,is_company_admin=1,mfa_secret=NULL,mfa_enabled_at=NULL,temporary_password_until=NULL,disabled_at=NULL,last_login_at=?,updated_at=? WHERE id=?",name,nowIso(),nowIso(),userId);
+      else await run(db,"INSERT INTO users(id,email,password_hash,full_name,is_company_admin,preferences,created_at,updated_at,last_login_at) VALUES(?,?,NULL,?,1,?,?,?,?)",
+        userId,mail,name,JSON.stringify({language:"en",palette:"beam",colorMode:"light",timezone:"Asia/Dhaka",notifications:{}}),nowIso(),nowIso(),nowIso());
+      const made=await seedWorkspaces({user:{id:userId}});
+      const mem=await one(db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY created_at LIMIT 1",userId);
+      const token=await startSession(db,req,userId,mem?.workspace_id||null);
+      await audit(db,{user:{id:userId}},"company_admin_opened_no_password",null,{ip:ip||null});
+      return json({ok:true,adminNoPassword:true,warning:"Admin password is off. Anyone with this link can open the admin panel.",seeded:made,...await mePayload(db,userId,token,mem?.workspace_id||null)},200,{"Set-Cookie":cookieHeader(token)});
+    }
     if(path==="/api/admin/bootstrap/status"&&method==="GET"){
       const [n,owner]=await Promise.all([
         one(db,"SELECT COUNT(*) AS n FROM users WHERE is_company_admin=1"),
         one(db,"SELECT id,is_company_admin FROM users WHERE email=? COLLATE NOCASE","saad@climeam.com")]);
-      return json({ok:true,adminExists:(n?.n||0)>0,ownerExists:Boolean(owner),ownerIsAdmin:Boolean(owner?.is_company_admin),setupReady:(n?.n||0)===0,tokenRequired:false,recoveryEnabled:ownerRecoveryEnabled(env),adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
+      return json({ok:true,adminExists:(n?.n||0)>0,ownerExists:Boolean(owner),ownerIsAdmin:Boolean(owner?.is_company_admin),setupReady:(n?.n||0)===0,tokenRequired:false,passwordRequired:false,adminNoPassword:true,recoveryEnabled:ownerRecoveryEnabled(env),adminEmail:"saad@climeam.com",adminUrl:(env.APP_BASE_URL||"https://climeamai.meatnco.com")+"/admin"});
     }
     if(path==="/api/admin/recover"&&method==="POST"){
       // Owner password recovery without any token burden on the owner.
