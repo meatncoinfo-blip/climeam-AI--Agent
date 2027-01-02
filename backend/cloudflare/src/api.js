@@ -1,7 +1,7 @@
 // Climeam AI Agent API on Cloudflare Workers (Pages _worker.js advanced mode) + D1.
 // Same-origin in production: https://climeamai.meatnco.com/api/* and /webhooks/meta
 // Secrets come from Cloudflare env bindings only. Never put secret values in code.
-export const VERSION = "0.9.8-cloudflare-telegram-tiktok-x";
+export const VERSION = "0.9.9-cloudflare-website-chat-cors";
 const SCHEMA_VERSION = "2027-01-01-v1";
 const PLANS = {
   starter: { key:"starter", name:"Starter", priceUsdMonthly:49, conversationsPerMonth:300, crmLevel:"simple", teamSeats:2, channels:["whatsapp"],
@@ -79,6 +79,27 @@ const slug=(s)=>s.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g,"-").rep
 const money=(v,field="amount")=>{ const n=Number(v); if(!Number.isFinite(n)||n<0||n>10000000) err(400,"invalid_input",`Check ${field}.`,{[field]:"Use a valid amount."}); return Math.round(n*100)/100; };
 const esc=(x)=>String(x??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const J=(s,d)=>{ try{ return s?JSON.parse(s):d; }catch{ return d; } };
+// Website-chat allowed origins: canonical scheme://host[:port] only.
+// Stored values from older saves may carry a trailing slash, a path or
+// upper-case host; normalize at check time so they still match.
+const normalizeOrigin=(value)=>{
+  if(typeof value!=="string") return null;
+  const raw=value.trim();
+  if(!raw||/\s/.test(raw)) return null;
+  let u; try{ u=new URL(raw); }catch{ return null; }
+  if(u.protocol!=="http:"&&u.protocol!=="https:") return null;
+  if(!u.hostname||u.hostname.includes("*")||u.username||u.password) return null;
+  return u.origin;
+};
+const normalizeAllowedOrigins=(value)=>{
+  const bad=()=>err(400,"invalid_input","Use exact website addresses like https://www.example.com or http://localhost:3004, one per line.",{allowedOrigins:"Use exact addresses like https://www.example.com or http://localhost:3004."});
+  if(!Array.isArray(value)||value.length>20) bad();
+  const out=[];
+  for(const item of value){ const o=normalizeOrigin(item); if(!o) bad(); if(!out.includes(o)) out.push(o); }
+  return out;
+};
+const storedAllowedOrigins=(widget)=>Array.isArray(widget?.allowedOrigins)
+  ? [...new Set(widget.allowedOrigins.map(normalizeOrigin).filter(Boolean))] : [];
 
 // ---------- D1 store ----------
 let schemaReady=null;
@@ -899,16 +920,40 @@ async function handleInner(req,env,execCtx){
   let path=url.pathname.replace(/^\/functions\/v1\/climeam-api/,"").replace(/^\/climeam-api/,"")||"/";
   if(path.length>1) path=path.replace(/\/+$/,"");
   const method=req.method;
-  const origins=(env.APP_ORIGINS||"https://climeamai.meatnco.com,https://climeam-ai-agent.pages.dev").split(",").map(s=>s.trim()).filter(Boolean);
-  const cors=()=>{ const o=req.headers.get("origin")||"";
+  const origins=(env.APP_ORIGINS||"https://climeamai.meatnco.com,https://climeam-ai-agent.pages.dev").split(",").map(normalizeOrigin).filter(Boolean);
+  const requestOrigin=req.headers.get("origin")||"";
+  const appOriginAllowed=Boolean(requestOrigin)&&(origins.includes(normalizeOrigin(requestOrigin))||requestOrigin===url.origin||/^https:\/\/[a-z0-9-]+\.climeam-ai-agent\.pages\.dev$/.test(requestOrigin));
+  // Set only after a public website-chat route has matched the request
+  // Origin against THAT workspace's saved allowedOrigins. Authenticated
+  // dashboard/admin APIs never get external-origin CORS.
+  let widgetCorsOrigin=null;
+  const cors=()=>{ const o=requestOrigin;
     const h={"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Climeam-Version":VERSION};
-    if(o&&(origins.includes(o)||o===url.origin||/^https:\/\/[a-z0-9-]+\.climeam-ai-agent\.pages\.dev$/.test(o))){
+    if(appOriginAllowed){
       h["Access-Control-Allow-Origin"]=o; h["Access-Control-Allow-Credentials"]="true";
       h["Access-Control-Allow-Headers"]="Content-Type, Authorization, x-chat-token"; h["Access-Control-Expose-Headers"]="X-Climeam-Version";
       h["Access-Control-Allow-Methods"]="GET,POST,PUT,PATCH,DELETE,OPTIONS"; h["Access-Control-Max-Age"]="86400"; h["Vary"]="Origin";
+    } else if(widgetCorsOrigin&&o===widgetCorsOrigin){
+      // Public widget: no credentials (widget fetch uses credentials omit).
+      h["Access-Control-Allow-Origin"]=o;
+      h["Access-Control-Allow-Headers"]="Content-Type, x-chat-token"; h["Access-Control-Expose-Headers"]="X-Climeam-Version";
+      h["Access-Control-Allow-Methods"]="GET, POST, OPTIONS"; h["Access-Control-Max-Age"]="86400"; h["Vary"]="Origin";
     } return h; };
   const json=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status,headers:{...cors(),...extra}});
-  if(method==="OPTIONS") return new Response(null,{status:204,headers:cors()});
+  // Per-workspace website-chat origin gate. No Origin header = server-side
+  // or proxy call: keep working. Climeam app/hosted-chat origins always work.
+  // Any other browser Origin must exactly match a saved allowed origin.
+  const checkWidgetOrigin=(w)=>{
+    if(!requestOrigin||appOriginAllowed) return;
+    const normalized=normalizeOrigin(requestOrigin);
+    if(normalized&&storedAllowedOrigins(w?.data?.widget).includes(normalized)){ widgetCorsOrigin=requestOrigin; return; }
+    err(403,"origin_not_allowed","This website is not allowed to use this chat. Add its exact address in Climeam Channels, then try again.");
+  };
+  // Widget preflight must wait for the workspace lookup below, so only
+  // non-widget OPTIONS short-circuit here (legacy website-chat preflight
+  // cannot identify a workspace, so it never gets wildcard CORS).
+  if(method==="OPTIONS"&&!/^\/api\/chat\/[^/]+\/(config|start|messages)$/.test(path))
+    return new Response(null,{status:204,headers:cors()});
   const db=env.DB;
   try{
     // Health/plans must stay fast on a cold isolate: no schema work.
@@ -940,7 +985,7 @@ async function handleInner(req,env,execCtx){
       const token=await startSession(db,req,userId,null);
       const LABELS={whatsapp:"WhatsApp",facebook:"Facebook",instagram:"Instagram",website_chat:"Website chat",telegram:"Telegram",tiktok:"TikTok",x:"X",all_social_media:"All social media",ecommerce_sync:"Ecommerce sync",erp_sync:"ERP/CRM sync",booking:"Booking",orders:"Orders",invoices:"Invoices",campaigns:"Campaigns",basic_automations:"Automations",advanced_automations:"Advanced automations",chatbot_flows:"Chatbot flows",fraud_checker:"Fraud checker",lead_finder:"Lead finder",api_webhooks:"API and webhooks",white_label:"White-label",simple_crm:"Simple CRM",standard_crm:"Standard CRM",advanced_crm:"Advanced CRM",inbox:"Inbox",live_replies:"Live replies",ai_setup:"AI setup",lead_capture:"Lead capture",human_takeover:"Human takeover",follow_up:"Follow-up",pipeline:"Pipeline",tags_groups:"Tags and groups",quick_replies:"Quick replies",templates:"Templates",analytics:"Analytics",advanced_analytics:"Advanced analytics",custom_fields:"Custom fields",multi_location:"Multi location",basic_reports:"Basic reports"};
       const PERMS=[["canConnectChannels","Connect channels"],["canEditAi","Edit AI setup"],["canManageTeam","Manage team"],["canManageBilling","Manage billing"],["canUseCampaigns","Use campaigns"],["canExportData","Export data"]];
-      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.8. No loading screen.</small></p></main></body></html>`;
+      const shell=(title,inner)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Climeam Admin</title><style>body{font-family:Arial,sans-serif;background:#f5f7f9;color:#101a22;margin:0}header{background:#101a22;color:#fff;padding:18px 24px}header b{font-size:22px}nav{background:#fff;padding:12px 24px;border-bottom:1px solid #ddd}nav a{margin-right:18px;color:#2860f5;font-weight:700;text-decoration:none}main{max-width:1200px;margin:24px auto;padding:0 16px 40px}.warn{background:#fff3cd;border:1px solid #e6c65c;padding:12px;border-radius:10px}.ok{background:#dcfce7;border:1px solid #86efac;padding:12px;border-radius:10px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{background:#fff;border-radius:12px;padding:16px;min-width:160px;box-shadow:0 1px 4px #0002}.card b{font-size:28px;display:block}table{width:100%;background:#fff;border-collapse:collapse;border-radius:12px;overflow:hidden}th,td{padding:12px;border-bottom:1px solid #e4e9ee;text-align:left;vertical-align:top}th{background:#eef3ff}small{color:#5a6b7b}.panel{background:#fff;border-radius:12px;padding:18px;margin:16px 0;box-shadow:0 1px 4px #0002}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:block;font-weight:700;margin:8px 0}input,select,textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;font:inherit}.check{display:flex;gap:8px;align-items:center;background:#f8fafc;border:1px solid #e4e9ee;border-radius:10px;padding:10px;font-weight:600}.check input{width:auto}button,.btn{background:#2860f5;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}@media(max-width:700px){table{font-size:13px}th,td{padding:8px}}</style></head><body><header><b>Climeam Company Admin</b><div>All clients panel. Separate from client dashboard.</div></header><nav><a href="/admin/customers">Customers</a><a href="/admin/overview">Overview</a><a href="/admin/billing">Billing</a><a href="/admin/settings">Setup</a><a href="/#/signin">Client sign in</a></nav><main><h1>${esc(title)}</h1><p class="warn"><b>Admin password is off.</b> Anyone with this link can open admin and manage every customer. Do not share this link.</p>${inner}<p><small>Server-rendered admin v0.9.9. No loading screen.</small></p></main></body></html>`;
       const htmlResp=(html,status=200)=>new Response(html,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, must-revalidate","X-Climeam-Version":VERSION,"Set-Cookie":cookieHeader(token)}});
       const custMatch=path.match(/^\/admin\/customer\/([0-9a-f-]{36})(\/save)?$/i);
       if(custMatch&&method==="POST"&&custMatch[2]){
@@ -1968,7 +2013,7 @@ async function handleInner(req,env,execCtx){
     if(path==="/api/setup/widget"&&method==="PUT"){
       const wid=requireWorkspace(ctx,true); const w=await getWorkspace(db,wid);
       if("enabled" in body) w.data.widget.enabled=Boolean(body.enabled);
-      if(body.allowedOrigins) w.data.widget.allowedOrigins=body.allowedOrigins;
+      if("allowedOrigins" in body) w.data.widget.allowedOrigins=normalizeAllowedOrigins(body.allowedOrigins);
       if(body.title) w.data.widget.title=body.title;
       if(body.colour) w.data.widget.colour=body.colour;
       await saveWorkspace(db,w); return json({ok:true,widget:w.data.widget});
@@ -2721,7 +2766,10 @@ async function handleInner(req,env,execCtx){
     const widgetRoute=path.match(/^\/api\/chat\/([^/]+)\/(config|start|messages)$/);
     if(widgetRoute){
       const w=await workspaceByWidgetKey(decodeURIComponent(widgetRoute[1]));
-      if(!w||!w.data.widget.enabled) err(404,"widget_not_found","Chat is not available.");
+      if(!w) err(404,"widget_not_found","Chat is not available.");
+      checkWidgetOrigin(w);
+      if(method==="OPTIONS") return new Response(null,{status:204,headers:cors()});
+      if(!w.data.widget.enabled) err(404,"widget_not_found","Chat is not available.");
       const action=widgetRoute[2];
       if(action==="config"&&method==="GET")
         return json({colour:w.data.widget.colour,title:w.data.widget.title,agentOn:w.data.autoReply!==false,
@@ -2747,6 +2795,7 @@ async function handleInner(req,env,execCtx){
       const key=text(body.publicKey||body.subdomain||body.workspaceId,3,100,"publicKey");
       const w=await workspaceByWidgetKey(key);
       if(!w) err(404,"widget_not_found","Chat is not available.");
+      checkWidgetOrigin(w);
       const {token}=await chatStart(w);
       return json({ok:true,visitorToken:token,token,workspaceId:w.id,businessName:w.business_name});
     }
@@ -2754,12 +2803,17 @@ async function handleInner(req,env,execCtx){
       const visitor=await chatVisitor(body.visitorToken||"");
       if(!visitor) err(401,"chat_session_required","Chat session expired.");
       const w=await getWorkspace(db,visitor.workspace_id);
+      if(!w) err(404,"widget_not_found","Chat is not available.");
+      checkWidgetOrigin(w);
       const reply=await chatMessage(w,visitor,text(body.message,1,4000,"message"));
       return json({ok:true,reply:reply?.text||null});
     }
     if(path==="/api/website-chat/messages"&&method==="GET"){
       const visitor=await chatVisitor(url.searchParams.get("visitorToken")||"");
       if(!visitor) err(401,"chat_session_required","Chat session expired.");
+      const w=await getWorkspace(db,visitor.workspace_id);
+      if(!w) err(404,"widget_not_found","Chat is not available.");
+      checkWidgetOrigin(w);
       const msgs=(await docList(db,"messages",visitor.workspace_id,2000)).filter(m=>m.conversationId===visitor.conversation_id)
         .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
       return json({messages:msgs.map(m=>({id:m.id,from:m.from,text:m.text,at:m.createdAt}))});

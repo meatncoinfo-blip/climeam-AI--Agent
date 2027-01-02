@@ -9,7 +9,7 @@ async function call(method, path, body, token, headers = {}) {
 function check(name, cond, extra = "") { if (cond) { pass++; console.log("PASS", name); } else { fail++; console.log("FAIL", name, extra); } }
 
 const health = await call("GET", "/api/health");
-check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.8-cloudflare-telegram-tiktok-x" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
+check("health cloudflare ai", health.data.ok && health.data.database === "connected" && health.data.version === "0.9.9-cloudflare-website-chat-cors" && health.data.botReplyDelayMs?.min===5000 && health.data.botReplyDelayMs?.max===10000 && health.data.botReplyDelayMs?.random===true && health.data.connections.adminNoPassword === true && health.data.aiProvider === "cloudflare" && health.data.aiModel === "@cf/meta/llama-3.1-8b-instruct-fp8-fast", JSON.stringify(health.data).slice(0, 200));
 const bootStatus = await call("GET", "/api/admin/bootstrap/status");
 check("admin bootstrap status no token", bootStatus.data.ok && bootStatus.data.tokenRequired === false && bootStatus.data.passwordRequired === false && bootStatus.data.adminNoPassword === true && bootStatus.data.adminUrl.endsWith("/admin"), JSON.stringify(bootStatus.data));
 const wrongAdmin = await call("POST", "/api/admin/bootstrap", { email: "other@test.example", password: "Test-Admin-Pass-2026!", name: "Other" });
@@ -271,6 +271,38 @@ check("widget reply", Boolean(chat.data.reply?.text), JSON.stringify(chat.data).
 const inboxAfter = await call("GET", "/api/inbox/conversations", null, client);
 check("inbox channel + lastFrom labels", inboxAfter.data.conversations.some(c=>c.channel==="Website" && c.channelKey==="website" && c.lastFrom==="ai"), JSON.stringify(inboxAfter.data.conversations?.slice(0,2)).slice(0,240));
 check("widget reply delay 5-10s", Date.now()-chatT0>=4900 && Date.now()-chatT0<=12500, String(Date.now()-chatT0));
+// v0.9.9 website-chat per-workspace CORS: client sites + localhost allowed,
+// other browser origins refused, dashboard APIs never external-CORS.
+{
+  const putW = await call("PUT", "/api/setup/widget", { allowedOrigins: ["https://meatnco.com/", "https://www.meatnco.com/some/page", "http://localhost:3004/", "https://MEATNCO.com"] }, client);
+  check("widget origins saved canonical deduped", putW.status === 200 && JSON.stringify(putW.data.widget.allowedOrigins) === JSON.stringify(["https://meatnco.com", "https://www.meatnco.com", "http://localhost:3004"]), JSON.stringify(putW.data));
+  const badW = await call("PUT", "/api/setup/widget", { allowedOrigins: ["not a website"] }, client);
+  check("widget invalid origin 400", badW.status === 400 && badW.data.error === "invalid_input", badW.status + " " + JSON.stringify(badW.data));
+  for (const origin of ["https://meatnco.com", "https://www.meatnco.com", "http://localhost:3004"]) {
+    const r = await call("GET", `/api/chat/${wkey}/config`, null, null, { Origin: origin });
+    check("widget config CORS " + origin, r.status === 200 && r.headers.get("access-control-allow-origin") === origin && (r.headers.get("vary") || "").includes("Origin"), r.status + " acao=" + r.headers.get("access-control-allow-origin"));
+  }
+  const pre = await call("OPTIONS", `/api/chat/${wkey}/messages`, null, null, { Origin: "http://localhost:3004", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type, x-chat-token" });
+  check("widget preflight allowed origin", pre.status === 204 && pre.headers.get("access-control-allow-origin") === "http://localhost:3004" && (pre.headers.get("access-control-allow-headers") || "").includes("x-chat-token") && (pre.headers.get("access-control-allow-methods") || "").includes("POST") && Boolean(pre.headers.get("access-control-max-age")), pre.status + " acao=" + pre.headers.get("access-control-allow-origin") + " headers=" + pre.headers.get("access-control-allow-headers") + " methods=" + pre.headers.get("access-control-allow-methods"));
+  const preBad = await call("OPTIONS", `/api/chat/${wkey}/messages`, null, null, { Origin: "https://evil.example", "Access-Control-Request-Method": "POST" });
+  check("widget preflight disallowed origin 403 no CORS", preBad.status === 403 && preBad.data.error === "origin_not_allowed" && !preBad.headers.get("access-control-allow-origin"), preBad.status + " acao=" + preBad.headers.get("access-control-allow-origin"));
+  const evilCfg = await call("GET", `/api/chat/${wkey}/config`, null, null, { Origin: "https://evil.example" });
+  check("widget config disallowed origin 403 no CORS", evilCfg.status === 403 && evilCfg.data.error === "origin_not_allowed" && !evilCfg.headers.get("access-control-allow-origin"), evilCfg.status + " " + JSON.stringify(evilCfg.data));
+  const evilStart = await call("POST", `/api/chat/${wkey}/start`, {}, null, { Origin: "https://evil.example" });
+  check("widget start disallowed origin 403 no CORS", evilStart.status === 403 && evilStart.data.error === "origin_not_allowed" && !evilStart.headers.get("access-control-allow-origin"), evilStart.status + " " + JSON.stringify(evilStart.data));
+  const appCfg = await call("GET", `/api/chat/${wkey}/config`, null, null, { Origin: "https://climeamai.meatnco.com" });
+  check("widget config app origin still works", appCfg.status === 200 && appCfg.headers.get("access-control-allow-origin") === "https://climeamai.meatnco.com", appCfg.status + " acao=" + appCfg.headers.get("access-control-allow-origin"));
+  const noOriginCfg = await call("GET", `/api/chat/${wkey}/config`);
+  check("widget config no origin still works", noOriginCfg.status === 200 && Boolean(noOriginCfg.data.business), String(noOriginCfg.status));
+  const allowedErr = await call("POST", `/api/chat/${wkey}/messages`, { text: "hi" }, null, { Origin: "https://www.meatnco.com", "x-chat-token": "bad-token" });
+  check("widget allowed-origin error carries CORS", allowedErr.status === 401 && allowedErr.headers.get("access-control-allow-origin") === "https://www.meatnco.com", allowedErr.status + " acao=" + allowedErr.headers.get("access-control-allow-origin"));
+  const dashExt = await call("GET", "/api/setup", null, client, { Origin: "https://meatnco.com" });
+  check("dashboard API no external CORS", dashExt.status === 200 && !dashExt.headers.get("access-control-allow-origin"), dashExt.status + " acao=" + dashExt.headers.get("access-control-allow-origin"));
+  const legacyOk = await call("POST", "/api/website-chat/session", { publicKey: wkey }, null, { Origin: "https://www.meatnco.com" });
+  check("legacy session allowed origin CORS", legacyOk.status === 200 && Boolean(legacyOk.data.visitorToken) && legacyOk.headers.get("access-control-allow-origin") === "https://www.meatnco.com", legacyOk.status + " acao=" + legacyOk.headers.get("access-control-allow-origin"));
+  const legacyBad = await call("POST", "/api/website-chat/session", { publicKey: wkey }, null, { Origin: "https://evil.example" });
+  check("legacy session disallowed origin 403 no CORS", legacyBad.status === 403 && legacyBad.data.error === "origin_not_allowed" && !legacyBad.headers.get("access-control-allow-origin"), legacyBad.status + " " + JSON.stringify(legacyBad.data));
+}
 // meta webhook verify + signed post (no channel connected: saved 0, still 200)
 const verify = await fetch(BASE + "/webhooks/meta?hub.mode=subscribe&hub.verify_token=test-verify-token&hub.challenge=CH123");
 check("meta webhook verify", (await verify.text()) === "CH123");

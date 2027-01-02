@@ -1,3 +1,9 @@
+## 0.9.9 - Website chat works on client websites (per-workspace CORS)
+- Fix: public website-chat routes (/api/chat/<key>/config|start|messages) now honour each workspace's saved Website addresses. Before, global CORS only allowed Climeam's own domains, so the widget config fetch was blocked on client sites (e.g. meatnco.com, www.meatnco.com, http://localhost:3004) and the chat button never appeared.
+- Allowed browser Origin gets exact Access-Control-Allow-Origin + Vary: Origin on responses, errors and OPTIONS preflight (Content-Type, x-chat-token; GET, POST, OPTIONS). A browser Origin that is not saved for that workspace is refused 403 origin_not_allowed with no CORS header. No Origin header (server/proxy) and Climeam app/hosted-chat origins keep working.
+- Legacy /api/website-chat session/message/messages enforce the same per-workspace origin check where the workspace is identified; no wildcard CORS anywhere. Dashboard/admin authenticated APIs unchanged: external origins still get no CORS there.
+- Saving Website addresses now validates and stores canonical origins only (scheme://host[:port], no path/trailing slash, deduped, max 20, clear 400 for invalid). Older saved values with trailing slash/path/case still match. Channels hint shows exact-address examples including www and localhost test address.
+
 ## 0.9.8 - Telegram / TikTok / X connect options
 - Client Channels: new Telegram, TikTok and X card with brand icons; inbox channel pills/filter/avatar for Telegram/TikTok/X; admin Manage toggles Telegram/TikTok/X (Pro plan).
 - Telegram real: @BotFather token paste in client panel, token encrypted, getMe verify, setWebhook /webhooks/telegram/<id> with secret header, inbound messages to inbox, human-delay AI auto reply + credits, team reply sends back, disconnect deletes webhook + token.
